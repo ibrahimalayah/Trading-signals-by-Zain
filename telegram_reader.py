@@ -12,11 +12,14 @@ from datetime import datetime, timezone
 
 
 class TelegramConfig:
-    def __init__(self, api_id, api_hash, channel, session_path, poll_seconds=15):
+    def __init__(self, api_id, api_hash, channel, session_path, poll_seconds=15,
+                 session_string="", device="Mac"):
         self.api_id = (api_id or "").strip()
         self.api_hash = (api_hash or "").strip()
         self.channel = channel
-        self.session_path = session_path            # Path without ".session"
+        self.session_path = session_path            # Path without ".session" (used on the Mac)
+        self.session_string = (session_string or "").strip()   # used online (TELEGRAM_SESSION)
+        self.device = device
         self.poll_seconds = poll_seconds
 
     def problem(self):
@@ -53,9 +56,12 @@ def _name(user):
 
 def _client(cfg):
     from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    # Online there is no login file: the login comes from TELEGRAM_SESSION (made by render_setup.py).
+    session = StringSession(cfg.session_string) if cfg.session_string else str(cfg.session_path)
     # device_model is what Telegram shows under Settings -> Devices
-    return TelegramClient(str(cfg.session_path), int(cfg.api_id), cfg.api_hash,
-                          device_model="NAS100 Signal Board (Mac)", app_version="1.0")
+    return TelegramClient(session, int(cfg.api_id), cfg.api_hash,
+                          device_model="NAS100 Signal Board (%s)" % cfg.device, app_version="1.0")
 
 
 # --------------------------------------------------------------- login --
@@ -295,9 +301,15 @@ class Reader:
                     continue                     # channel list changed: reconnect right away
                 delay = 5
             except LoginNeeded:
-                status("error", "Login needed",
-                       "This Mac is not logged in to Telegram. Stop the app (Control + C) and start it again "
-                       "in Terminal — it will ask for your phone number and login code.", help="login")
+                if self.cfg.session_string:
+                    status("error", "Login needed",
+                           "Telegram did not accept TELEGRAM_SESSION (it may have been logged out). Make a new "
+                           "one with render_setup.py on your Mac and paste it into Render (README.md).",
+                           help="login")
+                else:
+                    status("error", "Login needed",
+                           "This Mac is not logged in to Telegram. Stop the app (Control + C) and start it again "
+                           "in Terminal — it will ask for your phone number and login code.", help="login")
                 return
             except (errors.AuthKeyUnregisteredError, errors.SessionRevokedError, errors.AuthKeyDuplicatedError):
                 status("error", "Logged out",

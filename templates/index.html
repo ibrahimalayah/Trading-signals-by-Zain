@@ -368,7 +368,7 @@ renderAlertButton();
 /* ---------- Telegram status ---------- */
 function renderStatus(appDown){
   let state = status.state || 'connecting', title = status.title || '', detail = status.detail || '';
-  if (appDown) { state = 'error'; title = 'App stopped'; detail = 'Start the app again on your Mac (bash start.command).'; }
+  if (appDown) { state = 'error'; title = status.hosted ? 'Can’t reach the board' : 'App stopped'; detail = status.hosted ? 'The online board is restarting or asleep. It retries by itself.' : 'Start the app again on your Mac (bash start.command).'; }
   else if (state === 'connected' && status.last_check_at) {
     const silent = (Date.now() - new Date(status.last_check_at)) / 1000;
     const limit = (status.check_every || 15) * 3 + 30;
@@ -405,6 +405,9 @@ function renderPrices(){
 function helpBox(){
   const st = status, h = st.help;
   if (!h || st.state === 'connected') return '';
+  if (h === 'setup' && st.hosted) return `<div class="help"><h3>Connect Telegram</h3>
+    In Render, open this service → <b>Environment</b> and fill in <code>TELEGRAM_API_ID</code>, <code>TELEGRAM_API_HASH</code>
+    and <code>TELEGRAM_SESSION</code> (made with <code>render_setup.py</code> on your Mac — see README.md). Save; it restarts by itself.</div>`;
   if (h === 'setup') return `<div class="help"><h3>Connect Telegram (one time)</h3>
     <ol>
       <li>Go to <b>my.telegram.org</b> → <b>API development tools</b> and create an app. Copy <b>App api_id</b> and <b>App api_hash</b>.</li>

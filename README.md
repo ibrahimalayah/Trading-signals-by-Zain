@@ -1,7 +1,8 @@
 # Trading Signals by Zain — NAS100 Signal Board
 
-A local website for macOS that shows a live chart next to trading signals read from Telegram
-channels, and tracks every signal with live prices.
+A website that shows a live chart next to trading signals read from Telegram channels, and tracks
+every signal with live prices. It runs **online on Render** (deployed from this GitHub repo,
+password-protected) or locally on a Mac.
 
 **Read-only by design:** it never places trades, never connects to a broker and never sends
 Telegram messages.
@@ -18,7 +19,44 @@ Telegram messages.
 - **Channel search** through Telegram's own search; channels Telegram flags as scam/fake can't be added
 - **Voice alerts** ("NASDAQ BUY NOW!" / "NASDAQ SELL NOW!") with mute and no repeats
 
-## Run it
+## Run it online (Render, free plan)
+
+The board runs 24/7 on Render and re-deploys by itself after every push to `main`.
+
+1. **Make the values Render needs** — on a Mac that has this project, its `.venv` and a `.env`
+   with `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`:
+   ```bash
+   .venv/bin/python render_setup.py
+   ```
+   It creates a *separate* Telegram login for Render (Telegram sends you a code), makes a board
+   password, and copies each value to the clipboard one at a time. Nothing is uploaded by the script.
+2. **Create the services** — open
+   [this Render link](https://dashboard.render.com/blueprint/new?repo=https://github.com/ibrahimalayah/Trading-signals-by-Zain), sign in with
+   GitHub, pick this repository and click through. `render.yaml` creates:
+   - `nas100-signal-board` — the website (free web service, Frankfurt)
+   - `signal-board-data` — a free Key Value store for the board's data
+   Render then asks for `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION`,
+   `BOARD_PASSWORD` and (optional) `FINNHUB_API_KEY`: paste them from step 1. Click **Apply**.
+3. **Open the board** at `https://<your-service>.onrender.com` — your browser asks for a user name
+   (type anything) and the board password.
+4. **Keep it awake** — free services sleep after 15 minutes without visitors. In GitHub:
+   *Settings → Secrets and variables → Actions → Variables → New repository variable*,
+   name `BOARD_URL`, value = your board's address. The workflow
+   `.github/workflows/keep-awake.yml` then visits `/healthz` every 10 minutes.
+
+Free-plan limits, honestly:
+- GitHub sometimes runs scheduled jobs late, so the board can still nap now and then. After waking
+  it reloads recent Telegram messages; trades that were open while it slept show **UNKNOWN**.
+- GitHub turns scheduled jobs off after 60 days without a commit — re-enable under **Actions**.
+- Free Key Value data can be wiped if Render restarts that store (channel list falls back to
+  `TELEGRAM_CHANNELS`, rankings start over). A paid plan with a disk avoids all of this.
+- Render allows 750 free hours a month — enough for one board running all month.
+
+Change settings later in Render → *nas100-signal-board* → **Environment** (it restarts by itself).
+To revoke the online board's Telegram access: Telegram → Settings → Devices →
+“NAS100 Signal Board (Render)” → Terminate.
+
+## Run it on a Mac
 
 ```bash
 bash start.command        # first run creates .venv, installs requirements and copies .env.example to .env
@@ -43,6 +81,8 @@ Tests:
 ```bash
 .venv/bin/python tests/test_parser.py     # signal parsing, incl. real channel messages
 .venv/bin/python tests/test_tracker.py    # TP/SL tracking, gaps, ambiguous cases, restarts
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python tests/test_hosted.py     # online mode: password, /healthz, Key Value storage
 ```
 
 ## Project layout
@@ -57,6 +97,10 @@ Tests:
 | `results.py` | Per-channel track record and ranking (average R, win rate) |
 | `channels.py` | The list of followed channels (`channels.json`) |
 | `templates/index.html` | The whole web page (HTML, CSS, JS) |
+| `storage.py` | Saves data to files (Mac) or Render Key Value (online, `REDIS_URL`) |
+| `render.yaml` | Render Blueprint: free web service + free Key Value store |
+| `render_setup.py` | One-time Mac helper: Telegram login + password for Render |
+| `.github/workflows/keep-awake.yml` | Visits the online board every 10 min so it doesn't sleep |
 | `login.py` | Telegram login / `--reset` helper |
 | `start.command` | macOS launcher (venv + install + run) |
 

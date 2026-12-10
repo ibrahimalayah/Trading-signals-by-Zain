@@ -8,7 +8,10 @@ Right side: today's BUY/SELL signals from several Telegram channels (Entry, SL, 
 
 This app only READS and SHOWS information.
 It never places trades and never connects to a broker.
+
+Runs on your Mac (http://127.0.0.1) or online on Render (HOSTED mode, password-protected).
 """
+import hmac
 import json
 import logging
 import os
@@ -21,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, Response, abort, jsonify, render_template, request
 
 import price_feed
 import price_tracker
@@ -29,6 +32,7 @@ import telegram_reader
 from channels import ChannelBook
 from results import MIN_DECIDED, WINDOW_DAYS, ResultsBook
 from signal_parser import parse_signal
+from storage import Blob, backend_name
 
 # ---------------------------------------------------------------- settings --
 BASE = Path(__file__).resolve().parent
@@ -48,9 +52,12 @@ START_CHANNELS = [c for c in _setting("TELEGRAM_CHANNELS", _setting("TELEGRAM_CH
                   .replace(";", ",").split(",") if c.strip()]
 SOURCE = _setting("SIGNAL_SOURCE", "telegram").lower()         # telegram | web
 PORT = int(_setting("PORT", "8765"))
+# Online (Render sets RENDER=true): listen on the internet, require a password, no Terminal login.
+HOSTED = _yes("HOSTED", "yes" if os.getenv("RENDER") else "no")
+BOARD_PASSWORD = _setting("BOARD_PASSWORD")
 POLL_SECONDS = max(10, int(_setting("POLL_SECONDS", "15")))
 GUESS_SYMBOL = _yes("GUESS_SYMBOL_FROM_PRICE", "yes")
-OPEN_BROWSER = _yes("OPEN_BROWSER", "yes")
+OPEN_BROWSER = _yes("OPEN_BROWSER", "no" if HOSTED else "yes")
 CHARTS = {
     "NAS100": _setting("CHART_NAS100", _setting("CHART_SYMBOL", "OANDA:NAS100USD")),
     "XAUUSD": _setting("CHART_XAUUSD", "OANDA:XAUUSD"),
@@ -62,20 +69,23 @@ PRICE_SYMBOLS = {
     "XAUUSD": _setting("PRICE_XAUUSD", "OANDA:XAU_USD"),
     "US30": _setting("PRICE_US30", "OANDA:US30_USD"),
 }
-SIGNALS_FILE = BASE / "signals.json"
-TRADES_FILE = BASE / "trades.json"
+# Data: files on the Mac, Render Key Value online (see storage.py).
+SIGNALS_FILE = Blob(BASE, "signals.json")
+TRADES_FILE = Blob(BASE, "trades.json")
 MAX_SIGNALS = 1500
 ALERT_MAX_AGE = 10 * 60      # only messages posted in the last 10 min count as "brand new"
 DUP_WINDOW = 15 * 60         # same levels from another channel within 15 min = a copy
 
-book = ChannelBook(BASE / "channels.json", START_CHANNELS)
-results = ResultsBook(BASE / "results.json")
+book = ChannelBook(Blob(BASE, "channels.json"), START_CHANNELS)
+results = ResultsBook(Blob(BASE, "results.json"))
 
 TG = telegram_reader.TelegramConfig(
     api_id=_setting("TELEGRAM_API_ID"),
     api_hash=_setting("TELEGRAM_API_HASH"),
     channel=(book.names() or ["-"])[0],
     session_path=BASE / "telegram_session",
+    session_string=_setting("TELEGRAM_SESSION"),
+    device="Render" if HOSTED else "Mac",
     poll_seconds=POLL_SECONDS,
 )
 
@@ -117,7 +127,7 @@ class Store:
     def __init__(self):
         self.lock = threading.Lock()
         self.signals = {}
-        self.status = {"source": SOURCE, "state": "connecting", "title": "Starting…", "detail": ""}
+        self.status = {"source": SOURCE, "state": "connecting", "title": "Starting…", "detail": "", "hosted": HOSTED}
         try:
             for s in json.loads(SIGNALS_FILE.read_text(encoding="utf-8")):
                 if "/" not in str(s.get("id")):                      # from the one-channel version
@@ -167,8 +177,11 @@ class Store:
         return True
 
     def set_status(self, state, title, detail, **extra):
+        if HOSTED:   # online there is no .env file or Terminal: point to Render's settings instead
+            detail = detail.replace("the .env file, then restart the app", "Render → Environment (it restarts by itself)")
+            detail = detail.replace("in .env", "in Render → Environment")
         with self.lock:
-            self.status = dict(source=SOURCE, state=state, title=title, detail=detail,
+            self.status = dict(source=SOURCE, state=state, title=title, detail=detail, hosted=HOSTED,
                                updated_at=datetime.now(timezone.utc).isoformat(), **extra)
 
     def track_today(self):
@@ -324,7 +337,7 @@ def start_prices():
     store.track_today()
     if not FINNHUB_API_KEY:
         tracker.set_feed("off", "Not set up",
-                         "Add FINNHUB_API_KEY to .env to track trades (see README, Part 4).")
+                         "Add FINNHUB_API_KEY in %s to track trades." % ("Render → Environment" if HOSTED else ".env (README.txt, Part 4)"))
         print("  Prices: not set up — trades will show UNKNOWN. (How to: README.txt, Part 4)")
         return
     price_feed.FinnhubFeed(FINNHUB_API_KEY, tracker).start()
@@ -362,14 +375,45 @@ def start_reading(interactive):
 app = Flask(__name__)
 
 
+def _password_ok():
+    auth = request.authorization
+    given = (auth.password if auth and auth.password else "") or ""
+    return bool(BOARD_PASSWORD) and hmac.compare_digest(given.encode(), BOARD_PASSWORD.encode())
+
+
 @app.before_request
-def local_only():
-    # Only this Mac's own browser may use the app (blocks other websites from talking to it).
-    host = (request.host or "").split(":")[0]
-    if host not in ("127.0.0.1", "localhost"):
-        abort(403)
+def guard():
+    if request.path == "/healthz":                   # keep-awake pings and Render's health check
+        return None
+    if HOSTED:
+        # Online: everything needs the board password (any user name).
+        if not BOARD_PASSWORD:
+            return Response("This board is locked: set BOARD_PASSWORD in Render (Environment), then redeploy.",
+                            status=503, mimetype="text/plain")
+        if not _password_ok():
+            return Response("Password required.", status=401, mimetype="text/plain",
+                            headers={"WWW-Authenticate": 'Basic realm="NAS100 Signal Board", charset="UTF-8"'})
+    else:
+        # On the Mac: only this Mac's own browser may use the app.
+        host = (request.host or "").split(":")[0]
+        if host not in ("127.0.0.1", "localhost"):
+            abort(403)
+    # Changes must come from the board's own page (blocks other websites from sending them).
     if request.method != "GET" and request.headers.get("X-Board") != "1":
         abort(403)
+
+
+@app.after_request
+def no_cache_api(resp):
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/healthz")
+def healthz():
+    # Deliberately tiny: no signals, names or keys — anyone can call this.
+    return jsonify({"ok": True})
 
 
 @app.route("/")
@@ -416,7 +460,19 @@ def api_discover():
     return jsonify({"ok": True, "results": found})
 
 
+def run_online():
+    """Render: listen on all addresses with a production web server (waitress)."""
+    from waitress import serve
+    print("NAS100 Signal Board (online) on port %d — storage: %s — password %s" % (
+        PORT, backend_name(), "set" if BOARD_PASSWORD else "MISSING (board locked)"), flush=True)
+    start_reading(interactive=False)
+    serve(app, host="0.0.0.0", port=PORT, threads=8)
+
+
 if __name__ == "__main__":
+    if HOSTED:
+        run_online()
+        sys.exit(0)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)   # keep Terminal quiet
     import flask.cli
     flask.cli.show_server_banner = lambda *a, **k: None

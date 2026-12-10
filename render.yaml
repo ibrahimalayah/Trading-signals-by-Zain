@@ -1,0 +1,55 @@
+# Render Blueprint — runs the NAS100 Signal Board online, 24/7, on Render's free plan.
+# Render deploys again automatically after every push to the main branch on GitHub.
+#
+# Free-plan notes:
+# - A free web service sleeps after 15 minutes without visitors. The GitHub workflow
+#   .github/workflows/keep-awake.yml visits /healthz every 10 minutes to keep it awake.
+# - Free web services lose their files on every restart, so the board's data lives in the
+#   free Key Value store below (it can still be cleared if Render restarts that store).
+# - Secrets (sync: false) are typed into Render's dashboard, never written in this file.
+
+services:
+  - type: web
+    name: nas100-signal-board
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: TZ                         # "today" follows Swedish time
+        value: Europe/Stockholm
+      - key: HOSTED                     # online mode: password required, no Terminal login
+        value: "yes"
+      - key: TELEGRAM_CHANNELS          # first-time channel list; change it later on the website
+        value: Free_Nasdaqsignals_team
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: signal-board-data
+          property: connectionString
+      # ---- secrets: Render asks for these when you create the Blueprint ----
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
+        sync: false
+      - key: TELEGRAM_SESSION           # made by render_setup.py on your Mac
+        sync: false
+      - key: BOARD_PASSWORD             # the password for the online board
+        sync: false
+      - key: FINNHUB_API_KEY            # optional: live prices for trade tracking
+        sync: false
+
+  - type: keyvalue
+    name: signal-board-data
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: noeviction
+    ipAllowList: []                     # only Render's own services may connect
