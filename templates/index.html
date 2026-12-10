@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAS100 Signal Board</title>
+<style>
+  :root{
+    --bg:#0a0f1a; --card:#111827; --card2:#0d1422; --line:#223047;
+    --text:#e6ebf2; --muted:#8a97ab; --buy:#22c55e; --sell:#f43f5e; --warn:#f59e0b; --accent:#38bdf8;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:14px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;
+       display:flex;flex-direction:column}
+  header{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+  header h1{font-size:15px;margin:0;font-weight:650;white-space:nowrap}
+  .spacer{flex:1}
+  button{font:inherit;font-size:12px;color:var(--text);background:#1a2436;border:1px solid var(--line);
+         border-radius:8px;padding:6px 10px;cursor:pointer;white-space:nowrap}
+  button:hover{border-color:#3b4d6b}
+  button[disabled]{opacity:.35;cursor:not-allowed}
+  button.on{background:#123049;border-color:var(--accent)}
+  .readonly{font-size:11px;color:var(--muted);border:1px solid var(--line);padding:3px 8px;border-radius:999px;white-space:nowrap}
+
+  /* Telegram status */
+  .tg{display:flex;align-items:center;gap:10px;min-width:0;padding:5px 12px 5px 10px;border-radius:10px;
+      border:1px solid var(--line);background:var(--card2)}
+  .tg .dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+  .tg.connected .dot{background:var(--buy);box-shadow:0 0 0 4px rgba(34,197,94,.18)}
+  .tg.connecting .dot,.tg.warning .dot{background:var(--warn);animation:pulse 1.2s infinite}
+  .tg.error .dot{background:var(--sell)}
+  .tg.setup .dot{background:var(--accent)}
+  .tg.error{border-color:rgba(244,63,94,.5)} .tg.warning{border-color:rgba(245,158,11,.5)}
+  @keyframes pulse{50%{opacity:.35}}
+  .tg-text{display:flex;flex-direction:column;min-width:0}
+  .tg-title{font-weight:650;font-size:13px;white-space:nowrap}
+  .tg-detail{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+
+  .layout{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:12px;padding:12px}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+
+  .tabs{display:flex;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);align-items:center}
+  .tabs .hint{margin-left:auto;font-size:11px;color:var(--muted)}
+
+  /* latest signal for the market on the chart */
+  .strip{display:flex;align-items:center;gap:18px;padding:10px 14px;border-bottom:1px solid var(--line);min-height:54px;flex-wrap:wrap}
+  .label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+  .kv{display:flex;flex-direction:column}
+  .kv b{font-size:16px;font-variant-numeric:tabular-nums}
+  .empty{color:var(--muted);font-size:13px}
+  .side{display:inline-block;font-weight:750;font-size:13px;letter-spacing:.5px;padding:4px 10px;border-radius:6px}
+  .side.BUY{background:rgba(34,197,94,.15);color:var(--buy)}
+  .side.SELL{background:rgba(244,63,94,.15);color:var(--sell)}
+  .kv.sl b{color:var(--sell)} .kv.tp b{color:var(--buy)}
+  .ago{margin-left:auto;font-size:12px;color:var(--muted)}
+
+  #chart{flex:1;min-height:0;position:relative}
+  #tv{height:100%;width:100%;display:flex;flex-direction:column}
+  #tv > div, #tv iframe{flex:1;min-height:0;width:100%;border:0}
+  #tv > div:empty{display:none}
+  #chartFallback{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;color:var(--muted);padding:30px}
+
+  /* right panel */
+  .panel-head{padding:12px 14px 10px;border-bottom:1px solid var(--line)}
+  .panel-head .row{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+  .panel-head b{font-size:14px} .panel-head small{color:var(--muted);font-size:12px}
+  .chips{display:flex;gap:6px}
+  .ptabs{display:flex;gap:4px}
+  .ptabs button{font-size:13px;font-weight:650;background:none;border-color:transparent;padding:4px 8px}
+  .ptabs button.on{background:#1a2436;border-color:var(--line)}
+  .ptabs button span{color:var(--muted);font-weight:400}
+  .row2{display:flex;gap:6px;margin-top:8px}
+  select{font:inherit;font-size:11px;color:var(--text);background:#1a2436;border:1px solid var(--line);
+         border-radius:8px;padding:4px 6px;min-width:0;flex:1}
+  .from{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:-4px 0 10px}
+  .from b{color:var(--text);font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rate{font-size:11px;padding:2px 7px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+  .rate.good{color:var(--buy);border-color:rgba(34,197,94,.45)}
+  .rate.bad{color:var(--sell);border-color:rgba(244,63,94,.45)}
+  .tag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;letter-spacing:.4px}
+  .tag.scam{background:rgba(244,63,94,.2);color:var(--sell)}
+  .tag.ok{color:var(--accent)}
+  .dup{font-size:11px;color:var(--warn);margin:-4px 0 8px}
+  /* channels tab */
+  #chView{overflow:auto;padding:12px;flex:1;font-size:12px}
+  .ch-intro{color:var(--muted);line-height:1.45;margin-bottom:10px}
+  .ch-intro b{color:var(--text)}
+  .addrow{display:flex;gap:6px;margin-bottom:6px}
+  .addrow input{flex:1;min-width:0;font:inherit;font-size:12px;color:var(--text);background:var(--card2);
+                border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+  .msg{font-size:11px;min-height:15px;margin-bottom:6px;color:var(--muted)}
+  .msg.err{color:var(--sell)} .msg.okk{color:var(--buy)}
+  table.rank{width:100%;border-collapse:collapse;margin-bottom:16px;table-layout:fixed;font-size:11px}
+  table.rank th{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;font-weight:600;
+                text-align:right;padding:4px 4px;border-bottom:1px solid var(--line)}
+  table.rank th:nth-child(2),table.rank td:nth-child(2){text-align:left}
+  table.rank td{padding:7px 4px;border-bottom:1px solid #1a2638;text-align:right;vertical-align:top;font-variant-numeric:tabular-nums}
+  table.rank col.c-rank{width:18px} table.rank col.c-fol{width:54px} table.rank col.c-tr{width:40px}
+  table.rank col.c-win{width:36px} table.rank col.c-r{width:52px} table.rank col.c-x{width:20px}
+  table.rank td.name{overflow:hidden}
+  table.rank td.name b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+  table.rank td.name small{color:var(--muted)}
+  .pos{color:var(--buy)} .neg{color:var(--sell)} .dim{color:var(--muted)}
+  .x{background:none;border:none;color:var(--muted);padding:0 2px;font-size:14px}
+  .x:hover{color:var(--sell)}
+  .err-line{color:var(--sell);font-size:11px;display:block}
+  .found{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #1a2638}
+  .found .nm{flex:1;min-width:0}
+  .found .nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+  .found .nm small{color:var(--muted)}
+  .found .fl{color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .chips button{padding:4px 9px;font-size:11px}
+  #list{overflow:auto;padding:10px;flex:1}
+  .help{background:#0f1e30;border:1px solid #1f4d70;border-radius:10px;padding:12px 14px;margin-bottom:10px;font-size:13px}
+  .help.error{background:#2a1218;border-color:#6b2333}
+  .help h3{margin:0 0 6px;font-size:14px}
+  .help ol{margin:6px 0 0;padding-left:18px} .help li{margin:4px 0}
+  .help code{background:#0a1220;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:12px;white-space:nowrap}
+  .sig{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;cursor:pointer}
+  .sig:hover{border-color:#3b4d6b}
+  .sig.latest{border-color:var(--accent)}
+  .sig.flash{animation:flash 2.4s ease-out}
+  @keyframes flash{0%{background:#123049}100%{background:var(--card2)}}
+  .sig-top{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .sym{font-weight:700;font-size:13px}
+  .sym small{color:var(--warn);font-weight:400}
+  .sig-time{margin-left:auto;font-size:12px;color:var(--muted)}
+  .open{color:var(--muted);text-decoration:none;font-size:13px;padding:0 2px}
+  .open:hover{color:var(--accent)}
+  .rows{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;font-variant-numeric:tabular-nums}
+  .rows dt{color:var(--muted);font-size:12px;align-self:center}
+  .rows dd{margin:0;font-weight:650;font-size:15px;text-align:right}
+  .rows dd.sl{color:var(--sell)} .rows dd.tp{color:var(--buy)}
+  .check{margin-top:8px;font-size:11px;color:var(--warn)}
+
+  /* trade tracking */
+  .trade{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:12px}
+  .trade-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .st{font-weight:750;font-size:11px;letter-spacing:.5px;padding:3px 8px;border-radius:6px;white-space:nowrap}
+  .st.active{background:rgba(56,189,248,.14);color:var(--accent)}
+  .st.tp{background:rgba(34,197,94,.18);color:var(--buy)}
+  .st.sl{background:rgba(244,63,94,.18);color:var(--sell)}
+  .st.unk{background:rgba(138,151,171,.16);color:var(--muted)}
+  .st.unc{background:rgba(245,158,11,.16);color:var(--warn)}
+  .arrived{color:var(--muted);margin-left:auto;white-space:nowrap}
+  .tr-info{color:var(--muted);margin-top:6px;line-height:1.35}
+  .tr-info b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  .sig.done{opacity:.78}
+  .px{color:var(--muted);font-size:11px;margin-left:4px;font-variant-numeric:tabular-nums}
+  .px.live{color:var(--text)}
+  .strip .st{margin-left:4px}
+
+  /* alerts button */
+  #alerts.need{background:#3a2a0c;border-color:var(--warn);color:#fde68a;animation:pulse 1.6s infinite}
+  #alerts.muted{color:var(--muted)}
+  .note{color:var(--muted);font-size:13px;padding:14px;text-align:center}
+  footer{padding:0 14px 10px;font-size:11px;color:var(--muted)}
+
+  @media (max-width:900px){
+    html,body{height:auto}
+    header{flex-wrap:wrap}
+    .tg-detail{max-width:80vw}
+    .layout{display:flex;flex-direction:column}
+    .layout > .box:first-child{height:65vh}
+    .readonly{display:none}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>NAS100 Signal Board</h1>
+  <div class="tg" id="tg" title="">
+    <i class="dot"></i>
+    <div class="tg-text"><span class="tg-title" id="tgTitle">Telegram: starting…</span><span class="tg-detail" id="tgDetail"></span></div>
+  </div>
+  <div class="tg" id="pxPill" title="">
+    <i class="dot"></i>
+    <div class="tg-text"><span class="tg-title" id="pxTitle">Prices: starting…</span><span class="tg-detail" id="pxDetail"></span></div>
+  </div>
+  <div class="spacer"></div>
+  <button id="alerts" title="Voice + sound alert for new signals">🔊 Alerts on</button>
+  <span class="readonly">View only · no trading</span>
+</header>
+
+<div class="layout">
+  <section class="box">
+    <div class="tabs" id="tabs">
+      <button data-m="NAS100">NAS100<span class="px" data-px="NAS100"></span></button><button data-m="XAUUSD">XAUUSD<span class="px" data-px="XAUUSD"></span></button><button data-m="US30">US30<span class="px" data-px="US30"></span></button>
+      <span class="hint">Click a signal to show its market</span>
+    </div>
+    <div class="strip" id="strip"></div>
+    <div id="chart">
+      <div id="tv"></div>
+      <div id="chartFallback">The live chart could not load.<br>Check that your Mac is online, then reload this page.</div>
+    </div>
+  </section>
+
+  <aside class="box">
+    <div class="panel-head">
+      <div class="row"><div class="ptabs" id="ptabs">
+        <button data-v="signals" class="on">Today’s signals</button><button data-v="channels">Channels <span id="chCount"></span></button>
+      </div></div>
+      <div id="sigControls">
+        <div class="chips" id="chips">
+          <button data-f="ALL" class="on">All</button><button data-f="NAS100">NAS100</button><button data-f="XAUUSD">XAUUSD</button><button data-f="US30">US30</button>
+        </div>
+        <div class="row2">
+          <select id="chSel" title="Which channels to show"><option value="ALL">All channels</option><option value="TOP">⭐ Top-rated channels only</option></select>
+          <select id="alertScope" title="Which channels may trigger voice/sound alerts"><option value="all">Alerts: all channels</option><option value="top">Alerts: top-rated only</option></select>
+        </div>
+      </div>
+    </div>
+    <div id="list"><p class="note">Loading…</p></div>
+    <div id="chView" hidden>
+      <div class="ch-intro">Channels are ranked by <b>results this app measured</b> over the last <span id="winDays">30</span> days:
+        average result per trade in risk units (<b>R</b>) and win rate. A channel is ranked after <span id="minDec">10</span> finished trades.
+        <b>Follower counts don’t count</b> — they can be bought, and many big signal channels are scams.</div>
+      <form class="addrow" id="addForm"><input id="addName" placeholder="Add a channel: name or t.me/… link" autocomplete="off"><button>Add</button></form>
+      <div class="msg" id="addMsg"></div>
+      <div id="chTable"></div>
+      <b>Find channels on Telegram</b>
+      <div class="ch-intro" style="margin:4px 0 8px">Telegram’s own search, sorted by followers. Channels Telegram marks as SCAM/FAKE can’t be added.
+        Adding one just starts measuring it — it doesn’t mean it’s good.</div>
+      <form class="addrow" id="findForm"><input id="findQ" value="NAS100 signals" autocomplete="off"><button>Search</button></form>
+      <div class="msg" id="findMsg"></div>
+      <div id="findRes"></div>
+    </div>
+    <footer id="panelFoot">Today only, newest at the top · ↗ opens the message in Telegram · status is tracked, never traded</footer>
+  </aside>
+</div>
+
+<script>
+const CHARTS = {{ charts|tojson }};
+let market = 'NAS100', filter = 'ALL', chFilter = 'ALL', view = 'signals', chData = null, alertScope = 'all';
+try { alertScope = localStorage.getItem('nsb_alert_scope') || 'all'; chFilter = localStorage.getItem('nsb_ch_filter') || 'ALL'; } catch (e) {}
+let all = [], status = {}, prices = {}, seen = null, unread = 0, freshIds = new Set();
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function when(iso){
+  if (!iso) return '';
+  const d = new Date(iso), now = new Date();
+  const t = d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  return d.toDateString() === now.toDateString() ? 'Today ' + t : d.toLocaleDateString([], {day:'numeric', month:'short'}) + ' ' + t;
+}
+function ago(iso){
+  if (!iso) return '';
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
+  if (s < 60) return s + ' s ago';
+  const m = Math.round(s / 60); if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60); return h < 48 ? h + ' h ago' : Math.round(h / 24) + ' days ago';
+}
+
+/* ---------- live chart (TradingView widget) ---------- */
+function loadChart(){
+  const box = $('tv'); $('chartFallback').style.display = 'none';
+  box.innerHTML = '<div class="tradingview-widget-container__widget"></div>';
+  const s = document.createElement('script');
+  s.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+  s.async = true;
+  s.innerHTML = JSON.stringify({
+    autosize: true, symbol: CHARTS[market], interval: '1',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC',
+    theme: 'dark', style: '1', locale: 'en', backgroundColor: '#111827',
+    allow_symbol_change: true, hide_volume: true, save_image: false,
+    support_host: 'https://www.tradingview.com'
+  });
+  s.onerror = () => $('chartFallback').style.display = 'flex';
+  box.appendChild(s);
+  setTimeout(() => { if (!box.querySelector('iframe')) $('chartFallback').style.display = 'flex'; }, 15000);
+}
+function setMarket(m){
+  if (!CHARTS[m]) return;
+  const changed = m !== market; market = m;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  if (changed || !$('tv').firstChild) loadChart();
+  renderStrip();
+}
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setMarket(b.dataset.m));
+document.querySelectorAll('#chips button').forEach(b => b.onclick = () => {
+  filter = b.dataset.f;
+  document.querySelectorAll('#chips button').forEach(x => x.classList.toggle('on', x === b));
+  renderList();
+});
+
+/* ---------- alerts: sound + voice for brand-new signals ---------- */
+const ALERT_WINDOW_MS = 2 * 60 * 1000;          // only signals received in the last 2 minutes
+let muted = false, unlocked = false, audio = null;
+const speaking = [];                              // keeps utterances alive (Chrome bug)
+try { muted = localStorage.getItem('nsb_muted') === '1'; } catch (e) {}
+
+function alertedSet(){
+  try {
+    const d = JSON.parse(localStorage.getItem('nsb_alerted') || '{}');
+    return d.day === new Date().toDateString() ? new Set(d.ids) : new Set();
+  } catch (e) { return new Set(); }
+}
+function markAlerted(ids){
+  try {
+    const set = alertedSet(); ids.forEach(i => set.add(i));
+    localStorage.setItem('nsb_alerted', JSON.stringify({day: new Date().toDateString(), ids: [...set].slice(-500)}));
+  } catch (e) {}
+}
+function renderAlertButton(){
+  const b = $('alerts');
+  b.className = muted ? 'muted' : (unlocked ? '' : 'need');
+  b.textContent = muted ? '🔇 Alerts muted' : (unlocked ? '🔊 Alerts on' : '🔊 Click to enable alerts');
+  b.title = muted ? 'Click to turn voice + sound alerts on' :
+    unlocked ? 'Click to mute alerts' : 'Your browser needs one click on the page before it may play sound';
+}
+function unlock(){
+  if (unlocked) return;
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+  unlocked = true; renderAlertButton();
+}
+$('alerts').onclick = e => {
+  e.stopPropagation();
+  if (!unlocked && !muted) { unlock(); beep(); return; }
+  unlock();
+  muted = !muted;
+  try { localStorage.setItem('nsb_muted', muted ? '1' : '0'); } catch (e) {}
+  renderAlertButton();
+  if (!muted) beep();
+};
+['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, unlock, {once: false, passive: true}));
+
+function beep(){
+  if (!audio) return;
+  [0, 0.18].forEach(t => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+    g.gain.setValueAtTime(0.18, audio.currentTime + t);
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + t + 0.15);
+    o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.16);
+  });
+}
+function say(text){
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  const voices = speechSynthesis.getVoices();
+  u.voice = voices.find(v => v.lang === 'en-US') || voices.find(v => (v.lang || '').startsWith('en')) || null;
+  u.lang = 'en-US'; u.rate = 0.95; u.pitch = 1; u.volume = 1;
+  speaking.push(u); u.onend = () => speaking.splice(speaking.indexOf(u), 1);
+  speechSynthesis.speak(u);
+}
+function alertNew(list){
+  const done = alertedSet();
+  const now = Date.now();
+  const fresh = list.filter(s => s.live && !done.has(s.id) && s.received_at &&
+                                 now - new Date(s.received_at).getTime() < ALERT_WINDOW_MS);
+  if (!fresh.length) return;
+  markAlerted(fresh.map(s => s.id));       // never alert the same signal twice, even after a refresh
+  // Copies of a signal another channel already posted, and (if chosen) channels that aren't top-rated, stay quiet.
+  const loud = fresh.filter(s => !s.dup_of && (alertScope === 'all' || (s.rating && s.rating.top)));
+  if (muted || !unlocked || !loud.length) return;
+  beep();
+  loud.slice().reverse().forEach((s, i) => {
+    if (s.symbol === 'NAS100') setTimeout(() => say('NASDAQ ' + s.side + ' NOW!'), 450 + i * 1600);
+    else if (i) setTimeout(beep, i * 1600);
+  });
+}
+renderAlertButton();
+
+/* ---------- Telegram status ---------- */
+function renderStatus(appDown){
+  let state = status.state || 'connecting', title = status.title || '', detail = status.detail || '';
+  if (appDown) { state = 'error'; title = 'App stopped'; detail = 'Start the app again on your Mac (bash start.command).'; }
+  else if (state === 'connected' && status.last_check_at) {
+    const silent = (Date.now() - new Date(status.last_check_at)) / 1000;
+    const limit = (status.check_every || 15) * 3 + 30;
+    if (silent > limit) { state = 'warning'; title = 'No answer from Telegram'; detail = 'Last successful check ' + ago(status.last_check_at) + '. Reconnecting by itself…'; }
+    else detail = 'Checked ' + ago(status.last_check_at) + ' · ' + detail;
+  }
+  const prefix = status.source === 'web' ? '' : 'Telegram: ';
+  $('tg').className = 'tg ' + state;
+  $('tg').title = detail;
+  $('tgTitle').textContent = prefix + title;
+  $('tgDetail').textContent = detail;
+}
+
+function renderPrices(){
+  const f = prices.feed || {}, mk = prices.markets || {};
+  let state = {off:'setup', connecting:'connecting', warning:'warning', error:'error'}[f.state] || 'connected';
+  let title = f.title || '…', detail = f.detail || '';
+  const liveOnes = Object.keys(mk).filter(m => mk[m].state === 'live');
+  if (f.state === 'connected') {
+    if (liveOnes.length) { title = 'Live'; detail = ['NAS100', 'XAUUSD', 'US30'].filter(m => mk[m]).map(m => m + ' ' + (mk[m].state === 'none' ? '—' : mk[m].price)).join(' · '); }
+    else { state = 'warning'; title = 'Waiting for prices'; detail = 'Connected, but no prices yet (market closed, or not in your plan).'; }
+  }
+  $('pxPill').className = 'tg ' + state;
+  $('pxPill').title = detail;
+  $('pxTitle').textContent = 'Prices: ' + title;
+  $('pxDetail').textContent = detail;
+  document.querySelectorAll('[data-px]').forEach(el => {
+    const m = mk[el.dataset.px] || {};
+    el.textContent = m.price != null && m.state !== 'none' ? ' ' + m.price : '';
+    el.className = 'px' + (m.state === 'live' ? ' live' : '');
+  });
+}
+
+function helpBox(){
+  const st = status, h = st.help;
+  if (!h || st.state === 'connected') return '';
+  if (h === 'setup') return `<div class="help"><h3>Connect Telegram (one time)</h3>
+    <ol>
+      <li>Go to <b>my.telegram.org</b> → <b>API development tools</b> and create an app. Copy <b>App api_id</b> and <b>App api_hash</b>.</li>
+      <li>In Terminal, inside the app folder, type <code>open -e .env</code> and press Enter.</li>
+      <li>Paste them after <code>TELEGRAM_API_ID=</code> and <code>TELEGRAM_API_HASH=</code>. Save (⌘S) and close.</li>
+      <li>In Terminal press <b>Control + C</b>, then start again: <code>bash start.command</code></li>
+      <li>Type your phone number and the code Telegram sends you, in Terminal.</li>
+    </ol></div>`;
+  if (h === 'credentials') return `<div class="help error"><h3>Check your API ID and API Hash</h3>
+    ${esc(st.detail)}<ol><li>Open them with <code>open -e .env</code> (in Terminal, in the app folder).</li>
+    <li>Compare with <b>my.telegram.org</b> → API development tools. No spaces or quotes.</li>
+    <li>Save, then restart the app.</li></ol></div>`;
+  if (h === 'login') return `<div class="help error"><h3>Telegram login needed</h3>${esc(st.detail)}</div>`;
+  if (h === 'channel') return `<div class="help error"><h3>Channel problem</h3>${esc(st.detail)}</div>`;
+  return '';
+}
+
+/* ---------- signals ---------- */
+function latestFor(m){ return all.find(s => s.symbol === m && inFilter(s)) || null; }
+
+const ST_CLASS = {'ACTIVE':'active', 'TP1 HIT':'tp', 'STOP LOSS HIT':'sl', 'UNKNOWN':'unk', 'UNCLEAR':'unc'};
+function stBadge(tr){
+  const st = (tr && tr.status) || 'UNKNOWN';
+  return `<span class="st ${ST_CLASS[st] || 'unk'}">${esc(st)}</span>`;
+}
+function clock(sec){ return new Date(sec * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
+function minutes(a, b){ const m = Math.max(0, Math.round((b - a) / 60)); if (m < 1) return 'under 1 min'; return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+
+function tradeInfo(s){
+  const tr = s.trade || {status:'UNKNOWN', reason:'Not tracked yet.'};
+  const sigSec = new Date(s.posted_at).getTime() / 1000;
+  let info = '';
+  if (tr.status === 'ACTIVE') {
+    info = tr.price != null ? `Now <b>${esc(tr.price)}</b>` : '';
+    if (tr.quiet_for) info += ` · no price change for ${Math.round(tr.quiet_for / 60)} min (market may be closed)`;
+  } else if ((tr.status === 'TP1 HIT' || tr.status === 'STOP LOSS HIT') && tr.result_ts) {
+    info = `At <b>${esc(clock(tr.result_ts))}</b>` + (tr.result_price != null ? ` · price <b>${esc(tr.result_price)}</b>` : '') +
+           ` · ${esc(minutes(sigSec, tr.result_ts))} after the signal` + (tr.reason ? `<br>${esc(tr.reason)}` : '');
+  } else {
+    info = esc(tr.reason || '');
+  }
+  return `<div class="trade">
+      <div class="trade-top">${stBadge(tr)}<span class="arrived">arrived ${esc(ago(s.posted_at))}</span></div>
+      ${info ? `<div class="tr-info">${info}</div>` : ''}
+    </div>`;
+}
+
+function renderStrip(){
+  const s = latestFor(market), el = $('strip');
+  if (!s) { el.innerHTML = `<span class="empty">No ${esc(market)} signal yet today — new ones appear here automatically.</span>`; return; }
+  el.innerHTML = `
+    <span class="label">Latest ${esc(s.symbol)}</span>
+    <span class="side ${esc(s.side)}">${esc(s.side)}</span>
+    <div class="kv"><span class="label">Entry</span><b>${esc(s.entry)}</b></div>
+    <div class="kv sl"><span class="label">SL</span><b>${esc(s.sl)}</b></div>
+    <div class="kv tp"><span class="label">TP1</span><b>${esc(s.tp1)}</b></div>
+    ${stBadge(s.trade)}
+    <span class="ago">${esc(when(s.posted_at))} · ${esc(ago(s.posted_at))}</span>`;
+}
+
+function fmtNum(n){
+  if (n == null) return '—';
+  return n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1).replace('.0', '') + 'K' : String(n);
+}
+function fmtR(r){ return r == null ? '—' : (r > 0 ? '+' : '') + r.toFixed(2) + 'R'; }
+function rateBadge(r){
+  const min = (chData && chData.min_decided) || 10;
+  if (!r || !r.decided) return '<span class="rate" title="No finished trades measured yet">no results yet</span>';
+  if (!r.rated) return `<span class="rate" title="Ranked after ${min} finished trades">${r.decided}/${min} trades measured</span>`;
+  return `<span class="rate ${r.top ? 'good' : 'bad'}" title="Last 30 days: average result per trade, win rate, finished trades">${r.top ? '⭐ ' : ''}${esc(fmtR(r.avg_r))} · ${r.win_rate}% · ${r.decided} trades</span>`;
+}
+function inFilter(s){
+  if (chFilter === 'ALL') return true;
+  if (chFilter === 'TOP') return !!(s.rating && s.rating.top);
+  return s.channel.toLowerCase() === chFilter.toLowerCase();
+}
+
+function card(s, i){
+  const guessed = s.symbol_guessed ? ' <small title="The message had no market name; guessed from the price">(guessed)</small>' : '';
+  const done = s.trade && ['TP1 HIT', 'STOP LOSS HIT', 'UNCLEAR'].includes(s.trade.status);
+  return `<div class="sig${i === 0 ? ' latest' : ''}${done ? ' done' : ''}${freshIds.has(s.id) ? ' flash' : ''}" data-m="${esc(s.symbol)}">
+    <div class="sig-top">
+      <span class="sym">${esc(s.symbol)}${guessed}</span>
+      <span class="side ${esc(s.side)}">${esc(s.side)}</span>
+      <span class="sig-time">${esc(when(s.posted_at))}</span>
+      <a class="open" href="${esc(s.link)}" target="_blank" rel="noopener" title="Open in Telegram">↗</a>
+    </div>
+    <div class="from">from <b title="@${esc(s.channel)}">${esc(s.channel_title || s.channel)}</b>${s.channel_scam ? '<span class="tag scam">TELEGRAM: SCAM</span>' : ''} ${rateBadge(s.rating)}</div>
+    ${s.dup_of ? `<div class="dup">Same signal as @${esc(s.dup_of.channel)} posted ${s.dup_of.minutes < 1 ? 'less than a minute' : esc(s.dup_of.minutes) + ' min'} earlier (no alert)</div>` : ''}
+    <dl class="rows">
+      <dt>Entry</dt><dd>${esc(s.entry)}</dd>
+      <dt>SL</dt><dd class="sl">${esc(s.sl)}</dd>
+      <dt>TP1</dt><dd class="tp">${esc(s.tp1)}</dd>
+    </dl>
+    ${s.levels_ok ? '' : '<div class="check">⚠ These levels look unusual — check the original message.</div>'}
+    ${tradeInfo(s)}
+  </div>`;
+}
+
+function renderList(){
+  const shown = all.filter(s => (filter === 'ALL' || s.symbol === filter) && inFilter(s));
+  let html = helpBox();
+  if (shown.length) html += shown.map(card).join('');
+  else if (status.state === 'connected') html += `<p class="note">No ${filter === 'ALL' ? '' : esc(filter) + ' '}signals yet today${chFilter === 'ALL' ? '' : ' from the chosen channels'}.<br>New ones appear here by themselves.</p>`;
+  else if (!html) html = '<p class="note">Waiting for the Telegram connection…</p>';
+  const box = $('list'), top = box.scrollTop;
+  box.innerHTML = html; box.scrollTop = top;
+  document.querySelectorAll('.sig').forEach(el => el.onclick = e => { if (!e.target.closest('a')) setMarket(el.dataset.m); });
+}
+
+/* ---------- channels tab ---------- */
+function api(method, url, body){
+  return fetch(url, {method, headers: {'Content-Type': 'application/json', 'X-Board': '1'},
+                     body: body ? JSON.stringify(body) : undefined}).then(r => r.json());
+}
+function setMsg(id, text, kind){ const el = $(id); el.textContent = text || ''; el.className = 'msg ' + (kind || ''); }
+
+function renderChannelOptions(){
+  if (!chData) return;
+  const sel = $('chSel');
+  const opts = ['<option value="ALL">All channels</option>', '<option value="TOP">⭐ Top-rated channels only</option>']
+    .concat(chData.channels.map(c => `<option value="${esc(c.name)}">${esc(c.title || c.name)}</option>`));
+  const html = opts.join('');
+  if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
+  if (![...sel.options].some(o => o.value === chFilter)) chFilter = 'ALL';
+  sel.value = chFilter;
+  $('alertScope').value = alertScope;
+  $('chCount').textContent = '(' + chData.channels.length + ')';
+  $('winDays').textContent = chData.window_days; $('minDec').textContent = chData.min_decided;
+}
+
+function renderChannels(){
+  if (!chData) return;
+  let rank = 0;
+  const rows = chData.channels.map(c => {
+    const pos = c.rated ? ++rank : '–';
+    const tags = (c.scam ? ' <span class="tag scam">TELEGRAM: SCAM</span>' : '') + (c.verified ? ' <span class="tag ok">✓ verified</span>' : '');
+    const how = c.status === 'error' ? `<span class="err-line">${esc(c.error || 'Problem')}</span>`
+              : c.status === 'waiting' ? '<small>connecting…</small>'
+              : `<small>@${esc(c.name)}${c.joined === false ? ' · checked every few s' : c.joined ? ' · instant' : ''}</small>`;
+    return `<tr>
+      <td class="dim">${pos}</td>
+      <td class="name"><b title="${esc(c.title)}">${esc(c.title || c.name)}</b>${tags}${how}</td>
+      <td title="Followers on Telegram (can be bought)">${esc(fmtNum(c.followers))}</td>
+      <td title="Finished trades (TP1 / SL) in the last ${chData.window_days} days${c.unclear ? '; ' + c.unclear + ' unclear not counted' : ''}">${c.decided ? c.decided + '<br><small class="dim">' + c.tp + '/' + c.sl + '</small>' : '<span class="dim">0</span>'}</td>
+      <td>${c.win_rate == null ? '<span class="dim">—</span>' : c.win_rate + '%'}</td>
+      <td class="${c.avg_r == null ? 'dim' : c.avg_r > 0 ? 'pos' : 'neg'}">${esc(fmtR(c.avg_r))}${c.decided && !c.rated ? '<br><small class="dim">too few</small>' : ''}</td>
+      <td><button class="x" data-rm="${esc(c.name)}" title="Stop following @${esc(c.name)}">×</button></td>
+    </tr>`;
+  }).join('');
+  $('chTable').innerHTML = chData.channels.length
+    ? `<table class="rank"><colgroup><col class="c-rank"><col><col class="c-fol"><col class="c-tr"><col class="c-win"><col class="c-r"><col class="c-x"></colgroup><tr><th>#</th><th>Channel</th><th>Follow&shy;ers</th><th>Trades</th><th>Win</th><th>Avg R</th><th></th></tr>${rows}</table>`
+    : '<p class="note">No channels yet. Add one above, or search below.</p>';
+  document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+    if (!confirm('Stop following @' + b.dataset.rm + '? Its measured results are kept.')) return;
+    const r = await api('DELETE', '/api/channels/' + encodeURIComponent(b.dataset.rm));
+    setMsg('addMsg', r.message, r.ok ? 'okk' : 'err'); loadChannels();
+  });
+}
+
+async function loadChannels(){
+  try { chData = await (await fetch('/api/channels', {cache: 'no-store'})).json(); } catch (e) { return; }
+  renderChannelOptions();
+  if (view === 'channels') renderChannels();
+}
+
+async function addChannel(name, msgId){
+  const r = await api('POST', '/api/channels', {name});
+  setMsg(msgId, r.message + (r.ok ? ' It appears in a few seconds.' : ''), r.ok ? 'okk' : 'err');
+  await loadChannels();
+  return r.ok;
+}
+$('addForm').onsubmit = async e => {
+  e.preventDefault();
+  if (await addChannel($('addName').value, 'addMsg')) $('addName').value = '';
+};
+$('findForm').onsubmit = async e => {
+  e.preventDefault();
+  setMsg('findMsg', 'Searching Telegram…'); $('findRes').innerHTML = '';
+  let r;
+  try { r = await (await fetch('/api/discover?q=' + encodeURIComponent($('findQ').value))).json(); }
+  catch (err) { r = {ok: false, message: 'The app is not running.'}; }
+  if (!r.ok) { setMsg('findMsg', r.message, 'err'); return; }
+  setMsg('findMsg', r.results.length ? r.results.length + ' public channels/groups found, most followers first.' : 'Nothing found. Try other words.');
+  $('findRes').innerHTML = r.results.map(f => `<div class="found">
+      <div class="nm"><b title="${esc(f.title)}">${esc(f.title)}</b>
+        <small>@${esc(f.name)} · ${esc(f.kind)}${f.verified ? ' · ✓ verified' : ''}</small>
+        ${f.scam ? '<span class="tag scam">TELEGRAM MARKS THIS AS SCAM/FAKE</span>' : ''}</div>
+      <span class="fl" title="Followers (can be bought)">${esc(fmtNum(f.followers))}</span>
+      ${f.followed ? '<span class="dim">added</span>' : f.scam ? '<button disabled>Add</button>' : `<button data-add="${esc(f.name)}">Add</button>`}
+    </div>`).join('');
+  document.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => {
+    if (await addChannel(b.dataset.add, 'findMsg')) { b.replaceWith(Object.assign(document.createElement('span'), {className: 'dim', textContent: 'added'})); }
+  });
+};
+
+function setView(v){
+  view = v;
+  document.querySelectorAll('#ptabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  $('list').hidden = v !== 'signals'; $('sigControls').hidden = v !== 'signals'; $('chView').hidden = v !== 'channels';
+  $('panelFoot').textContent = v === 'signals'
+    ? 'Today only, newest at the top · ↗ opens the message in Telegram · status is tracked, never traded'
+    : 'Results are measured by this app from live prices. Past results don’t guarantee future ones.';
+  if (v === 'channels') { renderChannels(); loadChannels(); }
+}
+document.querySelectorAll('#ptabs button').forEach(b => b.onclick = () => setView(b.dataset.v));
+$('chSel').onchange = e => { chFilter = e.target.value; try { localStorage.setItem('nsb_ch_filter', chFilter); } catch (x) {} renderStrip(); renderList(); };
+$('alertScope').onchange = e => { alertScope = e.target.value; try { localStorage.setItem('nsb_alert_scope', alertScope); } catch (x) {} };
+
+async function refresh(){
+  try {
+    const d = await (await fetch('/api/signals', {cache:'no-store'})).json();
+    status = d.status || {};
+    prices = d.prices || {};
+    all = d.signals || [];
+    const fresh = seen ? all.filter(s => !seen.has(s.id)) : [];
+    freshIds = new Set(fresh.map(s => s.id));
+    if (fresh.length) unread += fresh.length;
+    seen = new Set(all.map(s => s.id));
+    alertNew(all);
+    renderStatus(false); renderPrices(); renderStrip(); renderList();
+    document.title = (unread && document.hidden ? '(' + unread + ') ' : '') + 'NAS100 Signal Board';
+  } catch (e) {
+    renderStatus(true);
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { unread = 0; document.title = 'NAS100 Signal Board'; } });
+setMarket('NAS100');
+loadChannels().then(refresh);
+setInterval(refresh, 2000);
+setInterval(loadChannels, 10000);
+</script>
+</body>
+</html>

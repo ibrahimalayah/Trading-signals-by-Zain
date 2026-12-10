@@ -1,0 +1,438 @@
+"""
+NAS100 Signal Board — a local website for your Mac.
+
+Left side:  live chart (NAS100, XAUUSD or US30) from TradingView.
+Right side: today's BUY/SELL signals from several Telegram channels (Entry, SL, TP1),
+            each tracked with live prices, and a Channels tab that ranks the channels
+            by the results this app measured.
+
+This app only READS and SHOWS information.
+It never places trades and never connects to a broker.
+"""
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+from flask import Flask, abort, jsonify, render_template, request
+
+import price_feed
+import price_tracker
+import telegram_reader
+from channels import ChannelBook
+from results import MIN_DECIDED, WINDOW_DAYS, ResultsBook
+from signal_parser import parse_signal
+
+# ---------------------------------------------------------------- settings --
+BASE = Path(__file__).resolve().parent
+load_dotenv(BASE / ".env")
+
+
+def _setting(name, default=""):
+    return (os.getenv(name) or default).strip()
+
+
+def _yes(name, default):
+    return _setting(name, default).lower() in ("1", "yes", "true", "on")
+
+
+# First-time channel list (after that, channels.json is used — edit it on the website).
+START_CHANNELS = [c for c in _setting("TELEGRAM_CHANNELS", _setting("TELEGRAM_CHANNEL", "Free_Nasdaqsignals_team"))
+                  .replace(";", ",").split(",") if c.strip()]
+SOURCE = _setting("SIGNAL_SOURCE", "telegram").lower()         # telegram | web
+PORT = int(_setting("PORT", "8765"))
+POLL_SECONDS = max(10, int(_setting("POLL_SECONDS", "15")))
+GUESS_SYMBOL = _yes("GUESS_SYMBOL_FROM_PRICE", "yes")
+OPEN_BROWSER = _yes("OPEN_BROWSER", "yes")
+CHARTS = {
+    "NAS100": _setting("CHART_NAS100", _setting("CHART_SYMBOL", "OANDA:NAS100USD")),
+    "XAUUSD": _setting("CHART_XAUUSD", "OANDA:XAUUSD"),
+    "US30": _setting("CHART_US30", "OANDA:US30USD"),
+}
+FINNHUB_API_KEY = _setting("FINNHUB_API_KEY")
+PRICE_SYMBOLS = {
+    "NAS100": _setting("PRICE_NAS100", "OANDA:NAS100_USD"),
+    "XAUUSD": _setting("PRICE_XAUUSD", "OANDA:XAU_USD"),
+    "US30": _setting("PRICE_US30", "OANDA:US30_USD"),
+}
+SIGNALS_FILE = BASE / "signals.json"
+TRADES_FILE = BASE / "trades.json"
+MAX_SIGNALS = 1500
+ALERT_MAX_AGE = 10 * 60      # only messages posted in the last 10 min count as "brand new"
+DUP_WINDOW = 15 * 60         # same levels from another channel within 15 min = a copy
+
+book = ChannelBook(BASE / "channels.json", START_CHANNELS)
+results = ResultsBook(BASE / "results.json")
+
+TG = telegram_reader.TelegramConfig(
+    api_id=_setting("TELEGRAM_API_ID"),
+    api_hash=_setting("TELEGRAM_API_HASH"),
+    channel=(book.names() or ["-"])[0],
+    session_path=BASE / "telegram_session",
+    poll_seconds=POLL_SECONDS,
+)
+
+
+def _ts(iso):
+    """ISO time text -> seconds since 1970 (None if missing)."""
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_today(iso):
+    ts = _ts(iso)
+    return ts is not None and datetime.fromtimestamp(ts).date() == datetime.now().date()
+
+
+def _reward_risk(sig):
+    """TP1 distance divided by SL distance (e.g. 1.5 = TP1 is 1.5x as far as the SL)."""
+    try:
+        mid, sl, tp = float(sig["entry_mid"]), float(sig["sl"]), float(sig["tp1"])
+        risk = abs(mid - sl)
+        return round(abs(tp - mid) / risk, 2) if risk else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+tracker = price_tracker.Tracker(
+    PRICE_SYMBOLS, TRADES_FILE,
+    backfill=price_feed.finnhub_backfill(FINNHUB_API_KEY, PRICE_SYMBOLS) if FINNHUB_API_KEY else None,
+    on_outcome=results.set_outcome)
+
+
+
+# ------------------------------------------------------------------ store --
+class Store:
+    """Keeps signals in memory and in signals.json, keyed by 'channel/message number'."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.signals = {}
+        self.status = {"source": SOURCE, "state": "connecting", "title": "Starting…", "detail": ""}
+        try:
+            for s in json.loads(SIGNALS_FILE.read_text(encoding="utf-8")):
+                if "/" not in str(s.get("id")):                      # from the one-channel version
+                    s["msg_id"], s["id"] = s["id"], "%s/%s" % (s.get("channel"), s["id"])
+                s.setdefault("symbol", "NAS100")
+                s.setdefault("symbol_guessed", False)
+                if s.get("raw"):
+                    # Read saved messages again with the current parser, so parser fixes
+                    # also correct (or remove) signals saved earlier.
+                    fresh = parse_signal(s["raw"], guess_symbol_from_price=GUESS_SYMBOL)
+                    if fresh is None:
+                        continue
+                    s.update(fresh)
+                    s["rr"] = _reward_risk(s)
+                self.signals[s["id"]] = s
+        except Exception:
+            self.signals = {}
+
+    def add_message(self, channel, msg_id, text, posted_at, link, live=True):
+        """live=True: the message just arrived (alerts allowed). False: loaded from history."""
+        sig = parse_signal(text, guess_symbol_from_price=GUESS_SYMBOL)
+        if not sig:
+            return False
+        key = "%s/%s" % (channel, msg_id)
+        posted_ts = _ts(posted_at)
+        sig.update({"id": key, "msg_id": msg_id, "channel": channel, "posted_at": posted_at,
+                    "link": link, "raw": (text or "")[:1500], "rr": _reward_risk(sig),
+                    "received_at": datetime.now(timezone.utc).isoformat(),
+                    "live": bool(live and posted_ts and time.time() - posted_ts < ALERT_MAX_AGE)})
+        with self.lock:
+            old = self.signals.get(key)
+            if old and all(old.get(k) == sig.get(k) for k in ("symbol", "side", "entry", "sl", "tp1")):
+                return False
+            if old:                       # an edited message is never "brand new" again
+                sig["received_at"], sig["live"] = old.get("received_at"), old.get("live", False)
+            self.signals[key] = sig
+            keep = sorted(self.signals, key=lambda k: _ts(self.signals[k].get("posted_at")) or 0,
+                          reverse=True)[:MAX_SIGNALS]
+            self.signals = {k: self.signals[k] for k in keep}
+            data = list(self.signals.values())
+        SIGNALS_FILE.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        if posted_ts:
+            results.record_signal(key, channel, sig["symbol"], sig["side"], posted_ts, sig["rr"])
+            tracker.add_signal(sig, posted_ts)
+        print("%s  @%s  %s %s  entry %s  SL %s  TP1 %s" % (time.strftime("%H:%M:%S"), channel, sig["symbol"],
+                                                         sig["side"], sig["entry"], sig["sl"], sig["tp1"]))
+        return True
+
+    def set_status(self, state, title, detail, **extra):
+        with self.lock:
+            self.status = dict(source=SOURCE, state=state, title=title, detail=detail,
+                               updated_at=datetime.now(timezone.utc).isoformat(), **extra)
+
+    def track_today(self):
+        """At start-up: make sure every signal from today is being tracked and counted."""
+        with self.lock:
+            todays = [s for s in self.signals.values() if _is_today(s.get("posted_at"))]
+        for s in todays:
+            if s.get("entry_mid") is None:                  # saved by an older version
+                nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(s.get("entry")))]
+                s["entry_mid"] = sum(nums) / len(nums) if nums else None
+                s["rr"] = _reward_risk(s)
+            results.record_signal(s["id"], s["channel"], s["symbol"], s["side"], _ts(s["posted_at"]), s.get("rr"))
+            tracker.add_signal(s, _ts(s["posted_at"]))
+            t = tracker.trades.get(s["id"])
+            if t and t["outcome"]:
+                results.set_outcome(s["id"], t["outcome"])
+
+    def snapshot(self):
+        """Today's signals from followed channels (Mac's local day), newest first, with trade status."""
+        fields = ("id", "channel", "symbol", "symbol_guessed", "side", "entry", "sl", "tp1", "rr",
+                  "levels_ok", "posted_at", "received_at", "live", "link")
+        followed = {n.lower(): n for n in book.names()}
+        with self.lock:
+            todays = [s for s in self.signals.values()
+                      if _is_today(s.get("posted_at")) and str(s.get("channel")).lower() in followed]
+            status = dict(self.status)
+        todays.sort(key=lambda s: (_ts(s["posted_at"]) or 0, s["id"]), reverse=True)
+        stats = results.stats()
+        titles = {c["name"].lower(): c for c in book.list()}
+        out = []
+        for s in todays:
+            item = {k: s.get(k) for k in fields}
+            item["trade"] = tracker.view(s["id"])
+            ch = titles.get(s["channel"].lower(), {})
+            item["channel_title"] = ch.get("title") or s["channel"]
+            item["channel_scam"] = ch.get("scam", False)
+            item["rating"] = stats.get(s["channel"].lower())
+            # Same signal already posted by another channel? (copy-paste channels are common)
+            ts = _ts(s["posted_at"])
+            earlier = [o for o in todays if o["channel"].lower() != s["channel"].lower()
+                       and all(o.get(k) == s.get(k) for k in ("symbol", "side", "entry", "sl", "tp1"))
+                       and 0 <= ts - (_ts(o["posted_at"]) or 0) <= DUP_WINDOW and o["id"] != s["id"]]
+            if earlier:
+                first = min(earlier, key=lambda o: _ts(o["posted_at"]))
+                if (_ts(first["posted_at"]), first["id"]) < (ts, s["id"]):
+                    item["dup_of"] = {"channel": first["channel"],
+                                      "minutes": int((ts - _ts(first["posted_at"])) // 60)}
+            out.append(item)
+        return {"signals": out, "status": status, "prices": tracker.markets(),
+                "server_time": datetime.now(timezone.utc).isoformat()}
+
+
+store = Store()
+
+# Trades saved by the one-channel version used plain message numbers: give them their channel.
+for _k in [k for k in tracker.trades if "/" not in k]:
+    _t = tracker.trades.pop(_k)
+    _match = [sid for sid, sg in store.signals.items() if str(sg.get("msg_id")) == _k]
+    if len(_match) == 1:
+        _t["id"] = _match[0]
+        tracker.trades[_t["id"]] = _t
+
+
+def channel_overview():
+    """All followed channels with Telegram info and measured results, best first."""
+    stats = results.stats()
+    rows = []
+    for c in book.list():
+        s = stats.get(c["name"].lower()) or {"signals": 0, "tp": 0, "sl": 0, "unclear": 0, "decided": 0,
+                                             "win_rate": None, "avg_r": None, "rated": False, "top": False}
+        rows.append(dict(c, **s))
+    rows.sort(key=lambda r: (not r["rated"], -(r["avg_r"] if r["avg_r"] is not None else -99), -r["decided"]))
+    return {"channels": rows, "min_decided": MIN_DECIDED, "window_days": WINDOW_DAYS,
+            "source": SOURCE, "can_search": SOURCE == "telegram"}
+
+
+# ----------------------------- optional: public web pages, no Telegram login --
+def _count(text):
+    t = (text or "").strip().upper().replace(",", "")
+    mult = 1000 if t.endswith("K") else 1000000 if t.endswith("M") else 1
+    try:
+        return int(float(t.rstrip("KM")) * mult)
+    except ValueError:
+        return None
+
+
+def run_web_reader():
+    import requests
+    from bs4 import BeautifulSoup
+
+    headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 "
+                             "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+    seen_once = set()             # the first read of each channel is history: no alerts for it
+    while True:
+        names, ok = book.names(), 0
+        for name in names:
+            try:
+                r = requests.get("https://t.me/s/" + name, headers=headers, timeout=20)
+                r.raise_for_status()
+                soup = BeautifulSoup(r.text, "html.parser")
+                msgs = soup.select("div.tgme_widget_message[data-post]")
+                if not msgs and "tgme_channel_info" not in r.text:
+                    book.update(name, status="error", error="No public web page for this channel.")
+                    continue
+                info = {"status": "ok", "error": ""}
+                title = soup.select_one(".tgme_channel_info_header_title")
+                if title:
+                    info["title"] = title.get_text(strip=True)
+                for counter in soup.select(".tgme_channel_info_counter"):
+                    kind = counter.select_one(".counter_type")
+                    if kind and ("subscriber" in kind.get_text() or "member" in kind.get_text()):
+                        info["followers"] = _count(counter.select_one(".counter_value").get_text())
+                book.update(name, **info)
+                for msg in msgs:
+                    try:
+                        msg_id = int(msg["data-post"].rsplit("/", 1)[1])
+                    except (ValueError, IndexError):
+                        continue
+                    text_el = None
+                    for el in msg.select("div.js-message_text"):
+                        if not el.find_parent(class_="tgme_widget_message_reply"):
+                            text_el = el
+                    if text_el is None:
+                        continue
+                    for br in text_el.find_all("br"):
+                        br.replace_with("\n")
+                    t = msg.select_one("time[datetime]")
+                    store.add_message(name, msg_id, text_el.get_text(), t["datetime"] if t else None,
+                                      "https://t.me/%s/%d" % (name, msg_id), live=name in seen_once)
+                seen_once.add(name)
+                ok += 1
+            except Exception as e:
+                book.update(name, status="error", error="Can't reach this page (%s)" % type(e).__name__)
+            time.sleep(1)
+        if not names:
+            store.set_status("warning", "No channels", "Add a channel in the Channels tab on the right.")
+        elif ok:
+            store.set_status("connected", "Public pages (no login)",
+                             "Reading the public pages of %d channel%s every %d s. For a real Telegram "
+                             "connection set SIGNAL_SOURCE=telegram." % (ok, "" if ok == 1 else "s", POLL_SECONDS),
+                             last_check_at=datetime.now(timezone.utc).isoformat(), check_every=POLL_SECONDS + len(names))
+        else:
+            store.set_status("warning", "No connection", "Can't read any channel page right now. Retrying…")
+        time.sleep(POLL_SECONDS)
+
+
+# ------------------------------------------------------------- start-up --
+reader = None
+
+
+def start_prices():
+    """Starts the live price feed used for trade tracking (read-only, no broker)."""
+    store.track_today()
+    if not FINNHUB_API_KEY:
+        tracker.set_feed("off", "Not set up",
+                         "Add FINNHUB_API_KEY to .env to track trades (see README, Part 4).")
+        print("  Prices: not set up — trades will show UNKNOWN. (How to: README.txt, Part 4)")
+        return
+    price_feed.FinnhubFeed(FINNHUB_API_KEY, tracker).start()
+
+
+def start_reading(interactive):
+    """Checks the setup, logs in if needed (in Terminal), then starts listening."""
+    global reader
+    start_prices()
+    if SOURCE == "web":
+        threading.Thread(target=run_web_reader, daemon=True).start()
+        return
+
+    problem = TG.problem()
+    if problem:
+        help_key, title, detail = problem
+        store.set_status("setup" if help_key == "setup" else "error", title, detail, help=help_key)
+        print("\n  Telegram: %s\n  %s\n  (How to: README.txt, Part 1 and Part 2)\n" % (title, detail))
+        return
+
+    if interactive:
+        ok, message = telegram_reader.interactive_login(TG)
+        print("  Telegram: " + message)
+        if not ok:
+            help_key = "credentials" if "API" in message else "login"
+            store.set_status("error", "Login failed", message, help=help_key)
+            return
+
+    store.set_status("connecting", "Connecting…", "Connecting to Telegram…")
+    reader = telegram_reader.Reader(TG, book, store.add_message, store.set_status)
+    threading.Thread(target=reader.run_forever, daemon=True).start()
+
+
+# -------------------------------------------------------------- website --
+app = Flask(__name__)
+
+
+@app.before_request
+def local_only():
+    # Only this Mac's own browser may use the app (blocks other websites from talking to it).
+    host = (request.host or "").split(":")[0]
+    if host not in ("127.0.0.1", "localhost"):
+        abort(403)
+    if request.method != "GET" and request.headers.get("X-Board") != "1":
+        abort(403)
+
+
+@app.route("/")
+def home():
+    return render_template("index.html", charts=CHARTS)
+
+
+@app.route("/api/signals")
+def api_signals():
+    return jsonify(store.snapshot())
+
+
+@app.route("/api/channels", methods=["GET"])
+def api_channels():
+    return jsonify(channel_overview())
+
+
+@app.route("/api/channels", methods=["POST"])
+def api_add_channel():
+    ok, message = book.add((request.get_json(silent=True) or {}).get("name", ""))
+    return jsonify({"ok": ok, "message": message}), (200 if ok else 400)
+
+
+@app.route("/api/channels/<name>", methods=["DELETE"])
+def api_remove_channel(name):
+    ok, message = book.remove(name)
+    return jsonify({"ok": ok, "message": message}), (200 if ok else 404)
+
+
+@app.route("/api/discover")
+def api_discover():
+    q = (request.args.get("q") or "").strip()[:64]
+    if len(q) < 3:
+        return jsonify({"ok": False, "message": "Type at least 3 letters."}), 400
+    if SOURCE != "telegram" or reader is None:
+        return jsonify({"ok": False, "message": "Search needs the Telegram connection (SIGNAL_SOURCE=telegram)."}), 400
+    try:
+        found = reader.search(q)
+    except Exception as e:
+        return jsonify({"ok": False, "message": "Search failed: %s" % str(e)[:150]}), 502
+    followed = {n.lower() for n in book.names()}
+    for f in found:
+        f["followed"] = f["name"].lower() in followed
+    return jsonify({"ok": True, "results": found})
+
+
+if __name__ == "__main__":
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)   # keep Terminal quiet
+    import flask.cli
+    flask.cli.show_server_banner = lambda *a, **k: None
+
+    url = "http://127.0.0.1:%d" % PORT
+    start_reading(interactive=sys.stdin.isatty())
+    print("")
+    print("  NAS100 Signal Board is running:  %s" % url)
+    print("  Following: %s" % ", ".join("@" + n for n in book.names()))
+    print("  Keep this window open. To stop: press Control + C")
+    print("")
+    if OPEN_BROWSER:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    import atexit
+    atexit.register(tracker.save_now)
+    try:
+        app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
+    except OSError as e:
+        print("Could not start on port %d (%s). Change PORT in .env to e.g. 8766 and try again." % (PORT, e))

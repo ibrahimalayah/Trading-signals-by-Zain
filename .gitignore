@@ -1,0 +1,12 @@
+# Private — never share or upload these
+.env
+*.session
+*.session-journal
+signals.json
+.venv/
+__pycache__/
+trades.json
+channels.json
+results.json
+.DS_Store
+.vscode/*.log
