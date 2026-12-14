@@ -1,14 +1,10 @@
 #!/bin/bash
 # Keeps this Mac working with the lid closed, so the board and MetaTrader 5 keep running.
-#   bash keep_awake.command        -> stay awake with the lid closed
-#   bash keep_awake.command off    -> normal sleep again
-# Your Mac asks for its login password (this changes a power setting).
-# Keep the Mac on its charger, on a hard surface — never closed in a bag while it runs.
-
-if [ "$1" = "off" ]; then
-  sudo pmset -a disablesleep 0 && echo "Done: your Mac sleeps normally again when you close the lid."
-else
-  echo "Your Mac will keep running with the lid closed (screen off), so the board and MT5 keep working."
-  echo "Keep it on the charger and on a desk. To undo later:  bash keep_awake.command off"
-  sudo pmset -a disablesleep 1 && echo "Done."
-fi
+# No password needed. You normally don't need this file: "bash start.command" already does it
+# for as long as the board runs. Use this one only to keep the Mac awake without the board.
+#   bash keep_awake.command        -> stay awake with the lid closed; press Ctrl+C to stop
+# It only works while the charger is plugged in (on battery the Mac sleeps as usual).
+# Keep the Mac on a hard surface — never closed in a bag while it runs.
+cd "$(dirname "$0")" || exit 1
+PY=python3; [ -x .venv/bin/python ] && PY=.venv/bin/python
+exec "$PY" keep_awake.py

@@ -11,5 +11,7 @@ results.json
 bot_orders.json
 bot_state.json
 bot_settings.json
+markets.json
+keep_awake.log
 .DS_Store
 .vscode/*.log

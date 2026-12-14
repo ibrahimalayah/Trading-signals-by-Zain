@@ -28,7 +28,7 @@ input string      SymbolMap        = "";            // Optional: NAS100=USTEC;US
 input long        MagicNumber      = 26012026;      // Marks this bot's trades
 
 #define FOLDER   "SignalBoard"
-#define EA_VER   "1.00"
+#define EA_VER   "1.12"
 
 CTrade trade;
 
@@ -40,6 +40,14 @@ long   ex_time[], ex_ticket[];
 bool   g_enabled   = true;
 bool   g_loading   = false;
 string g_lastError = "";
+string rs_canon[], rs_sym[];            // market name on the board -> symbol name in this MT5
+datetime rs_time[];
+string g_rawSyms[], g_upSyms[], g_upDesc[];   // every symbol this MT5 has: name, NAME, DESCRIPTION
+string g_marketsLine = "", g_symbolsText = "";
+string g_boardMap = "";                 // names chosen on the board's Bot tab: NAS100=USTEC;BTCUSD=BTC
+string g_candText = "";
+bool   g_candDone = false;
+datetime g_lastMarkets = 0, g_initTime = 0;
 datetime g_lastReport = 0, g_lastDeals = 0;
 string g_dealsText = "";
 int    g_trades = 0, g_wins = 0, g_losses = 0;
@@ -169,6 +177,16 @@ void WebPost(string path, string text)
 //+------------------------------------------------------------------+
 //| Symbols                                                          |
 //+------------------------------------------------------------------+
+// "SOL" for SOLUSD: the coin of a crypto market ("" for forex pairs and everything else).
+string Coin(string canon)
+{
+   int len = StringLen(canon);
+   if(len < 5 || StringSubstr(canon, len - 3) != "USD") return "";
+   string base = StringSubstr(canon, 0, len - 3);
+   if(StringFind(",EUR,GBP,AUD,NZD,CAD,CHF,JPY,SEK,NOK,DKK,SGD,HKD,ZAR,MXN,TRY,PLN,CNH,XAU,XAG,XTI,XBR,XNG,", "," + base + ",") >= 0) return "";
+   return base;
+}
+
 string Aliases(string canon)
 {
    if(canon == "NAS100") return "NAS100,USTEC,US100,NDX100,NAS,NASDAQ,USTECH,NQ100,TECH100";
@@ -182,22 +200,74 @@ string Aliases(string canon)
    if(canon == "XTIUSD") return "XTIUSD,USOIL,WTI,WTIUSD,OILUSD,CL";
    if(canon == "XBRUSD") return "XBRUSD,UKOIL,BRENT,BRENTUSD";
    if(canon == "XNGUSD") return "XNGUSD,NATGAS,NGAS";
-   if(canon == "BTCUSD") return "BTCUSD,BTCUSDT,BITCOIN";
-   if(canon == "ETHUSD") return "ETHUSD,ETHUSDT,ETHEREUM";
-   return canon;
+   if(canon == "BTCUSD") return "BTCUSD,BTCUSDT,XBTUSD,BITCOIN,BTC";
+   if(canon == "ETHUSD") return "ETHUSD,ETHUSDT,ETHEREUM,ETH";
+   string coin = Coin(canon);
+   return coin == "" ? canon : canon + "," + canon + "T," + coin;      // SOLUSD, SOLUSDT, SOL
 }
 
-bool Usable(string name)
+// A share, ETF, bond or warrant. Big servers list thousands of them, and their tickers look like
+// market names ("WTI" is also an oil company, "DAX" and "BTC" are also funds): never use those.
+bool IsStockLike(string name)
 {
+   string p = SymbolInfoString(name, SYMBOL_PATH); StringToUpper(p);
+   if(StringFind(p, "STOCK") >= 0 || StringFind(p, "ETF") >= 0 || StringFind(p, "SHARE") >= 0 || StringFind(p, "EQUIT") >= 0 ||
+      StringFind(p, "NASDAQ\\") == 0 || StringFind(p, "NYSE") >= 0 || StringFind(p, "WARRANT") >= 0 || StringFind(p, "BOND") >= 0)
+      return true;
+   long cm = SymbolInfoInteger(name, SYMBOL_TRADE_CALC_MODE);
+   return cm == SYMBOL_CALC_MODE_EXCH_STOCKS || cm == SYMBOL_CALC_MODE_EXCH_BONDS ||
+          cm == SYMBOL_CALC_MODE_EXCH_STOCKS_MOEX || cm == SYMBOL_CALC_MODE_EXCH_BONDS_MOEX;
+}
+
+// A name the user chose: only has to exist and be tradable.
+bool UsableChosen(string name)
+{
+   bool custom = false;
+   if(name == "" || !SymbolExist(name, custom)) return false;
    if(!SymbolSelect(name, true)) return false;
    return SymbolInfoInteger(name, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_DISABLED;
 }
 
-string ResolveSymbol(string canon)
+bool Usable(string name)
 {
-   // 1) the user's own map
+   bool custom = false;
+   if(name == "" || !SymbolExist(name, custom) || IsStockLike(name)) return false;
+   return UsableChosen(name);
+}
+
+// The market exists here under one of its usual names, but the broker has switched trading off for it.
+string ViewOnlyName(string canon)
+{
+   string names[];
+   int a = StringSplit(Aliases(canon), ',', names);
+   for(int i = 0; i < a; i++)
+   {
+      bool custom = false;
+      if(SymbolExist(names[i], custom) && !IsStockLike(names[i]) &&
+         SymbolInfoInteger(names[i], SYMBOL_TRADE_MODE) == SYMBOL_TRADE_MODE_DISABLED) return names[i];
+   }
+   return "";
+}
+
+void LoadAllSymbols()
+{
+   int total = SymbolsTotal(false);
+   if(ArraySize(g_rawSyms) == total) return;
+   ArrayResize(g_rawSyms, total); ArrayResize(g_upSyms, total); ArrayResize(g_upDesc, total);
+   for(int s = 0; s < total; s++)
+   {
+      g_rawSyms[s] = SymbolName(s, false);
+      string up = g_rawSyms[s]; StringToUpper(up);
+      g_upSyms[s] = up;
+      string d = SymbolInfoString(g_rawSyms[s], SYMBOL_DESCRIPTION); StringToUpper(d);
+      g_upDesc[s] = d;
+   }
+}
+
+string FromMap(string map, string canon)
+{
    string pairs[];
-   int n = StringSplit(SymbolMap, ';', pairs);
+   int n = StringSplit(map, ';', pairs);
    for(int i = 0; i < n; i++)
    {
       string kv[];
@@ -205,25 +275,144 @@ string ResolveSymbol(string canon)
       {
          string k = kv[0], v = kv[1];
          StringTrimLeft(k); StringTrimRight(k); StringTrimLeft(v); StringTrimRight(v);
-         if(StringCompare(k, canon, false) == 0 && Usable(v)) return v;
-      }
-   }
-   // 2) known names, exact first, then with a broker suffix/prefix (e.g. US30.cash, mNAS100)
-   string names[];
-   int a = StringSplit(Aliases(canon), ',', names);
-   for(int i = 0; i < a; i++) if(Usable(names[i])) return names[i];
-   int total = SymbolsTotal(false);
-   for(int i = 0; i < a; i++)
-   {
-      string want = names[i]; StringToUpper(want);
-      if(StringLen(want) < 4) continue;
-      for(int s = 0; s < total; s++)
-      {
-         string sym = SymbolName(s, false), up = sym; StringToUpper(up);
-         if(StringFind(up, want) >= 0 && StringLen(up) <= StringLen(want) + 6 && Usable(sym)) return sym;
+         if(StringCompare(k, canon, false) == 0 && UsableChosen(v)) return v;
       }
    }
    return "";
+}
+
+// Words that point to a market: in a symbol's name (it must start with one) or in its description.
+string Hints(string canon, bool inDescription)
+{
+   if(canon == "NAS100") return inDescription ? "NASDAQ 100,NASDAQ-100,NASDAQ100,US TECH 100,USTECH 100,US 100" : "NAS100,USTEC,US100,NDX,NQ100,USTECH,NASDAQ";
+   if(canon == "US30")   return inDescription ? "DOW JONES,WALL STREET 30,US 30,DJIA" : "US30,DJ30,WS30,DJI,DOW30,USA30";
+   if(canon == "US500")  return inDescription ? "S&P 500,S&P500,US 500,SP 500" : "US500,SPX500,SP500,USA500,SPX";
+   if(canon == "UK100")  return inDescription ? "FTSE 100,UK 100" : "UK100,FTSE";
+   if(canon == "JP225")  return inDescription ? "NIKKEI,JAPAN 225" : "JP225,JPN225,NI225,N225,NIKKEI";
+   if(canon == "GER40")  return inDescription ? "DAX,GERMANY 40,GERMAN 40" : "GER40,DE40,DAX,GER30,DE30";
+   if(canon == "XAUUSD") return inDescription ? "GOLD VS US,GOLD SPOT,SPOT GOLD" : "XAU,GOLD";
+   if(canon == "XAGUSD") return inDescription ? "SILVER VS US,SILVER SPOT,SPOT SILVER" : "XAG,SILVER";
+   if(canon == "XTIUSD") return inDescription ? "CRUDE,WTI,WEST TEXAS" : "XTI,USOIL,WTI,OIL,CL-";
+   if(canon == "XBRUSD") return inDescription ? "BRENT" : "XBR,UKOIL,BRENT";
+   if(canon == "XNGUSD") return inDescription ? "NATURAL GAS,NAT GAS" : "XNG,NGAS,NATGAS";
+   if(canon == "BTCUSD") return inDescription ? "BITCOIN" : "BTC,XBT";
+   if(canon == "ETHUSD") return inDescription ? "ETHEREUM" : "ETH";
+   if(inDescription) return "";
+   string coin = Coin(canon);
+   return coin == "" ? canon : canon + "," + coin;
+}
+
+// Symbols in this MT5 that could be the market: shown on the board so the right one can be picked.
+string Candidates(string canon)
+{
+   LoadAllSymbols();
+   string kn[], kd[], out = "";
+   int nn = StringSplit(Hints(canon, false), ',', kn), nd = StringSplit(Hints(canon, true), ',', kd);
+   int total = ArraySize(g_upSyms), found = 0;
+   for(int s = 0; s < total && found < 15; s++)
+   {
+      bool hit = false;
+      for(int i = 0; i < nn && !hit; i++) if(kn[i] != "" && StringFind(g_upSyms[s], kn[i]) == 0) hit = true;
+      for(int i = 0; i < nd && !hit; i++) if(kd[i] != "" && StringFind(g_upDesc[s], kd[i]) >= 0) hit = true;
+      if(!hit || IsStockLike(g_rawSyms[s])) continue;
+      found++;
+      long tm = SymbolInfoInteger(g_rawSyms[s], SYMBOL_TRADE_MODE);
+      out += "CAND|" + canon + "|" + Clean(g_rawSyms[s]) + "|" + Clean(SymbolInfoString(g_rawSyms[s], SYMBOL_DESCRIPTION))
+             + "|" + Clean(SymbolInfoString(g_rawSyms[s], SYMBOL_PATH)) + "|"
+             + (tm == SYMBOL_TRADE_MODE_DISABLED ? "VIEWONLY" : tm == SYMBOL_TRADE_MODE_CLOSEONLY ? "CLOSEONLY" : "TRADE") + "\r\n";
+   }
+   return out;
+}
+
+string FindSymbol(string canon)
+{
+   // 1) the user's own choice: on the board's Bot tab, or the SymbolMap setting
+   string own = FromMap(g_boardMap, canon);
+   if(own == "") own = FromMap(SymbolMap, canon);
+   if(own != "") return own;
+   // 2) known names, exact first
+   string names[];
+   int a = StringSplit(Aliases(canon), ',', names);
+   for(int i = 0; i < a; i++) if(Usable(names[i])) return names[i];
+   // 3) the same names with a broker suffix/prefix (US30.cash, mNAS100, EURUSD.pro): the shortest match wins
+   LoadAllSymbols();
+   int total = ArraySize(g_upSyms);
+   for(int i = 0; i < a; i++)
+   {
+      string want = names[i]; StringToUpper(want);
+      int wl = StringLen(want);
+      if(wl < 4) continue;
+      string tried = "|";
+      for(int attempt = 0; attempt < 4; attempt++)
+      {
+         int best = -1, bestLen = 1000;
+         for(int s = 0; s < total; s++)
+         {
+            int len = StringLen(g_upSyms[s]);
+            if(len >= bestLen || len > wl + 6 || len <= wl) continue;
+            if(StringFind(g_upSyms[s], want) < 0) continue;
+            if(StringFind(tried, "|" + g_rawSyms[s] + "|") >= 0 || IsStockLike(g_rawSyms[s])) continue;
+            best = s; bestLen = len;
+         }
+         if(best < 0) break;
+         if(Usable(g_rawSyms[best])) return g_rawSyms[best];
+         tried += g_rawSyms[best] + "|";
+      }
+   }
+   return "";
+}
+
+// Remembers what it found. A market that is missing is looked for again after 2 minutes.
+string ResolveSymbol(string canon)
+{
+   int n = ArraySize(rs_canon);
+   for(int i = 0; i < n; i++)
+      if(rs_canon[i] == canon)
+      {
+         if(rs_sym[i] != "" || TimeLocal() - rs_time[i] < 120) return rs_sym[i];
+         rs_sym[i] = FindSymbol(canon); rs_time[i] = TimeLocal();
+         return rs_sym[i];
+      }
+   ArrayResize(rs_canon, n + 1); ArrayResize(rs_sym, n + 1); ArrayResize(rs_time, n + 1);
+   rs_canon[n] = canon; rs_sym[n] = FindSymbol(canon); rs_time[n] = TimeLocal();
+   return rs_sym[n];
+}
+
+// The board sends the markets its channels trade. Find each one here (this also adds it to
+// Market Watch, so prices are already flowing when a signal arrives) and report what was found.
+void CheckMarkets(string list)
+{
+   string names[];
+   int n = StringSplit(list, ',', names);
+   string out = "";
+   for(int i = 0; i < n && i < 80; i++)
+   {
+      string c = names[i]; StringTrimLeft(c); StringTrimRight(c);
+      if(c == "") continue;
+      string sym = ResolveSymbol(c);
+      double bid = (sym == "") ? 0 : SymbolInfoDouble(sym, SYMBOL_BID);
+      string shown = (sym == "") ? "-" : Clean(sym);
+      if(sym == "")
+      {
+         string vo = ViewOnlyName(c);              // "!US30" = it is here, but can't be traded on this account
+         if(vo != "") shown = "!" + Clean(vo);
+      }
+      out += c + ":" + shown + ":" + D(bid) + ";";
+   }
+   g_symbolsText = out;
+   if(!g_candDone)                       // once: what else this MT5 has for markets without an exact name
+   {
+      g_candDone = true;
+      string cand = "";
+      for(int i = 0; i < n && i < 80; i++)
+      {
+         string c = names[i]; StringTrimLeft(c); StringTrimRight(c);
+         if(c == "" || ResolveSymbol(c) == c) continue;
+         cand += Candidates(c);
+      }
+      g_candText = cand;
+      if(Bridge != BRIDGE_WEB) WriteCommon("candidates.txt", cand);
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -262,11 +451,25 @@ void Handle(string id, string canon, string side, double eLow, double eHigh, dou
 
    string sym = ResolveSymbol(canon);
    if(sym == "")
-   { SetExec(id, canon, side, "-", 0, 0, sl, tp, 0, "SKIPPED", "This broker has no " + canon + " (add it to SymbolMap)."); return; }
+   {
+      string vo = ViewOnlyName(canon);
+      SetExec(id, canon, side, "-", 0, 0, sl, tp, 0, "SKIPPED", vo != ""
+              ? "MT5 shows " + vo + " but this account is not allowed to trade it (the broker switched trading off for it)."
+              : "This MT5 account has no " + canon + ". Pick its name on the board's Bot tab if it is called something else.");
+      return;
+   }
 
    MqlTick tk;
    if(!SymbolInfoTick(sym, tk) || tk.bid <= 0)
-   { SetExec(id, sym, side, "-", 0, 0, sl, tp, 0, "SKIPPED", "No price for " + sym + " (market closed?)."); return; }
+   {
+      if((long)TimeGMT() - createdUnix < 20) return;       // just added to Market Watch: try again in a second
+      SetExec(id, sym, side, "-", 0, 0, sl, tp, 0, "SKIPPED", "No price for " + sym + " (market closed?)."); return;
+   }
+   // Same market? A symbol with a similar name but a very different price is something else.
+   double eCheck = (eLow + eHigh) / 2.0;
+   if(eCheck > 0 && MathAbs(tk.bid - eCheck) / eCheck > 0.20)
+   { SetExec(id, sym, side, "-", 0, tk.bid, sl, tp, 0, "SKIPPED",
+             StringFormat("MT5's %s is at %s but the signal's entry is %s: not the same market (set SymbolMap).", sym, D(tk.bid), D(eCheck))); return; }
 
    int    digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
    double point  = SymbolInfoDouble(sym, SYMBOL_POINT);
@@ -334,12 +537,27 @@ void ReadFeed()
    if(text == "") return;
    string lines[];
    int n = StringSplit(text, '\n', lines);
+   // Names chosen on the board ("MAP|NAS100=USTEC;..."). No such line = nothing chosen.
+   string map = "";
+   for(int k = 0; k < n; k++)
+      if(StringFind(lines[k], "MAP|") == 0) { map = StringSubstr(lines[k], 4); StringTrimRight(map); }
+   if(map != g_boardMap && StringFind(text, "ENABLED|") >= 0)        // changed: look everything up again
+   { g_boardMap = map; ArrayResize(rs_canon, 0); ArrayResize(rs_sym, 0); ArrayResize(rs_time, 0); g_marketsLine = ""; }
    for(int k = 0; k < n; k++)
    {
       string line = lines[k]; StringTrimLeft(line); StringTrimRight(line);
       string f[];
       int c = StringSplit(line, '|', f);
       if(c >= 2 && f[0] == "ENABLED") { g_enabled = (f[1] == "1"); continue; }
+      if(c >= 2 && f[0] == "MAP") continue;
+      if(c >= 2 && f[0] == "MARKETS")
+      {
+         // Not right after start-up: MT5 first has to connect and load the account's symbols.
+         if(!TerminalInfoInteger(TERMINAL_CONNECTED) || TimeLocal() - g_initTime < 20) continue;
+         if(f[1] != g_marketsLine || TimeLocal() - g_lastMarkets >= 60)
+         { g_marketsLine = f[1]; g_lastMarkets = TimeLocal(); CheckMarkets(f[1]); }
+         continue;
+      }
       if(c >= 10 && f[0] == "ORDER" && g_enabled)
          Handle(f[1], f[2], f[3], StringToDouble(f[4]), StringToDouble(f[5]), StringToDouble(f[6]),
                 StringToDouble(f[7]), StringToInteger(f[9]));
@@ -459,12 +677,13 @@ string StatusText()
    s += StringFormat("OPEN_POSITIONS=%d\r\nTRADES=%d\r\nWINS=%d\r\nLOSSES=%d\r\nNET=%s\r\n",
                      OpenPositions(), g_trades, g_wins, g_losses, D(g_net, 2));
    s += "LAST_ERROR=" + Clean(g_lastError) + "\r\n";
+   s += "SYMBOLS=" + g_symbolsText + "\r\n";
    return s;
 }
 
 void Report()
 {
-   if(Bridge == BRIDGE_WEB) WebPost("/api/bot/report", StatusText() + ExecText() + g_dealsText);
+   if(Bridge == BRIDGE_WEB) { WebPost("/api/bot/report", StatusText() + ExecText() + g_dealsText + g_candText); g_candText = ""; }
    else
    {
       WriteCommon("executions.txt", ExecText());
@@ -492,6 +711,9 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
    }
    FolderCreate(FOLDER, FILE_COMMON);
+   ArrayResize(rs_canon, 0); ArrayResize(rs_sym, 0); ArrayResize(rs_time, 0);
+   g_marketsLine = ""; g_symbolsText = ""; g_boardMap = ""; g_candDone = false; g_initTime = TimeLocal();
+   ArrayResize(g_rawSyms, 0);
    LoadExecs();
    BuildDeals();
    EventSetMillisecondTimer(1000);

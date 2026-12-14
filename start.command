@@ -35,8 +35,14 @@ fi
 [ -f .env ] || cp .env.example .env
 
 # Open MetaTrader 5 too, with the Signal Board bot attached to a chart, if it isn't open yet.
-if [ -d "/Applications/MetaTrader 5.app" ] && ! pgrep -f "terminal64.exe" >/dev/null 2>&1; then
+if [ -d "/Applications/MetaTrader 5.app" ] && ! pgrep -x "terminal64.exe" >/dev/null 2>&1; then
   python3 mt5_launch.py || open -g -a "MetaTrader 5"
+fi
+
+# Keep the Mac running with the lid closed while the board runs (charger plugged in; no password).
+# It stops by itself when the board stops. What it did is written to keep_awake.log.
+if [ "$(uname)" = "Darwin" ]; then
+  python3 keep_awake.py --watch $$ --quiet >> keep_awake.log 2>&1 &
 fi
 
 python3 app.py

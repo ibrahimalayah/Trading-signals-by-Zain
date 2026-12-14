@@ -21,7 +21,7 @@ CHART_SYMBOL = os.environ.get("MT5_BOT_CHART", "EURUSD")
 
 
 def running():
-    return subprocess.call(["pgrep", "-f", "terminal64.exe"], stdout=subprocess.DEVNULL) == 0
+    return subprocess.call(["pgrep", "-x", "terminal64.exe"], stdout=subprocess.DEVNULL) == 0
 
 
 def _set(text, section, key, value):

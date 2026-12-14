@@ -12,6 +12,8 @@ import time
 from datetime import datetime, timezone
 
 
+HISTORY_MESSAGES = 100     # read at start-up: fills today's list and the chart buttons (never traded)
+
 class TelegramConfig:
     def __init__(self, api_id, api_hash, channel, session_path, poll_seconds=15,
                  session_string="", device="Mac"):
@@ -278,7 +280,7 @@ class Reader:
 
             # Recent history so the list isn't empty (never announced).
             for name, ent in entities.items():
-                for m in reversed(await client.get_messages(ent, limit=30)):
+                for m in reversed(await client.get_messages(ent, limit=HISTORY_MESSAGES)):
                     handle(name, m, live=False)
             status_ok()
 

@@ -164,6 +164,15 @@ One-time setup in MetaTrader 5:
 That's it. On the board, the "MT5 bot" box at the top turns green, and the "Bot" tab
 on the right shows: trades, wins, losses, win rate, net profit, and what the bot did
 with each signal (opened, limit order, or skipped — with the reason).
+The "Bot" tab also shows which markets your MetaTrader 5 account has. A signal is always
+traded on its own market: NAS100 BUY buys NAS100, XAUUSD SELL sells XAUUSD. If MetaTrader 5
+does not have a market, that signal is skipped and the Bot tab says so.
+- "✗ … view-only in MT5" means MetaTrader 5 shows that market but your account is not allowed
+  to trade it. The MetaQuotes-Demo account does this with NAS100, US30 and the other indices,
+  and it has no oil or crypto. To trade those, open a free demo account with a broker that
+  offers them (in MetaTrader 5: File -> Open an Account), then start the board again.
+- If a market has another name in your MetaTrader 5, click it on the Bot tab and type the name.
+
 Starting the board (bash start.command) also opens MetaTrader 5 WITH the bot already attached,
 so you can skip the 4 steps above. Open MetaTrader 5 this way (not from the Dock): a bot attached
 by start.command is not remembered by MetaTrader 5 after you close it. If you did the 4 steps by
@@ -185,15 +194,15 @@ While one trade is open, new signals are skipped ("Not enough free margin").
 PART 6 — KEEP IT RUNNING WITH THE LID CLOSED
 --------------------------------------------
 The board and MetaTrader 5 run on your Mac, so the Mac must stay awake.
-In Terminal, inside the folder:
+You don't have to do anything: "bash start.command" switches this on by itself, with no
+password, for as long as the board runs.
 
-    bash keep_awake.command
-
-It asks for your Mac password once. Now you can close the lid and both keep running.
-Keep the Mac on the charger and on a desk (never closed in a bag while it runs).
-To go back to normal sleep:
-
-    bash keep_awake.command off
+- It only works while the charger is plugged in. On battery the Mac sleeps as usual.
+- Keep the Mac on a desk (never closed in a bag while it runs).
+- When you stop the board, the Mac sleeps normally again.
+- Test it once: close the lid for 2 minutes, open it, and look at the file keep_awake.log
+  in the folder. If it says "The Mac was asleep", lid-closed mode does not work on your
+  Mac: leave the lid open instead (the screen may go dark, that is fine).
 
 
 PART 7 — TRADES FROM CHART PICTURES (optional)

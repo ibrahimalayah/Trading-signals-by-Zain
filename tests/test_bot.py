@@ -14,7 +14,7 @@ for k in list(os.environ):
 os.environ.update({"MT5_COMMON_FILES": str(COMMON), "TELEGRAM_CHANNELS": "alpha_signals,beta_copy",
                    "ANTHROPIC_API_KEY": "test-key"})
 for f in ("signals.json", "trades.json", "channels.json", "results.json", "bot_orders.json", "bot_state.json",
-          "bot_settings.json"):
+          "bot_settings.json", "markets.json"):
     try: os.remove(os.path.join(PROJECT, f))
     except FileNotFoundError: pass
 
@@ -53,6 +53,35 @@ A.bridge.publish()
 check("old order dropped from feed", len([l for l in orders() if l.startswith("ORDER")]), 0)
 A.bridge.orders["orders"][0]["created_ts"] += 11 * 60
 A.bridge.publish()
+
+# 4b. every market the channels trade gets a chart button, and MT5 is told about it
+import markets as M
+check("tabs: traded markets first", A.seen_markets.tabs(), ["XTIUSD", "EURUSD", "NAS100", "XAUUSD", "US30"])
+A.store.on_text("alpha_signals", 4, "GBPJPY looking bearish 📉 watch 191.20", iso(1), "l", live=True)
+A.store.on_text("alpha_signals", 5, "Join our VIP silver team, 500 members!", iso(1), "l", live=True)
+check("'looking bearish' post adds its chart", A.store.snapshot()["markets"][:2], ["GBPJPY", "XTIUSD"])
+check("advert adds nothing", "XAGUSD" in A.seen_markets.tabs(), False)
+check("charts", [A.CHARTS.get(m) for m in ("GBPJPY", "XTIUSD", "NAS100")] + [M.chart_symbol("USDSEK"), M.chart_symbol("SOLUSD")],
+      ["OANDA:GBPJPY", "OANDA:WTICOUSD", "OANDA:NAS100USD", "FX_IDC:USDSEK", "BINANCE:SOLUSDT"])
+A.bridge.publish()
+mk = [l for l in orders() if l.startswith("MARKETS|")]
+check("MT5 told the markets", (len(mk), mk[0].split("|")[1].split(",")[:2], "GER40" in mk[0]), (1, ["GBPJPY", "XTIUSD"], True))
+A.bridge.ingest("BALANCE=1\r\nSYMBOLS=NAS100:USTEC:25130.5;XTIUSD:-:0;GBPJPY:GBPJPY:191.2;\r\n")
+A.bridge.ingest("CAND|XTIUSD|WTI|Crude Oil WTI|Energies\\WTI\r\nCAND|XTIUSD|WTI.NYSE|W&T Offshore|Stocks\\WTI\r\n")
+check("MT5's answer", [(x["market"], x["mt5"], x["price"], [c["name"] for c in x["candidates"]]) for x in A.bridge.overview()["symbols"]],
+      [("NAS100", "USTEC", 25130.5, []), ("XTIUSD", "", None, ["WTI", "WTI.NYSE"]), ("GBPJPY", "GBPJPY", 191.2, [])])
+check("pick MT5 name: needs the page header", A.app.test_client().post("/api/bot", json={"symbol": {"market": "XTIUSD", "mt5": "WTI"}},
+      headers={"Host": "127.0.0.1:%d" % A.PORT}).status_code, 403)
+r = A.app.test_client().post("/api/bot", json={"symbol": {"market": "XTIUSD", "mt5": "WTI"}}, headers={"Host": "127.0.0.1:%d" % A.PORT, "X-Board": "1"})
+check("pick MT5 name", (r.status_code, A.bridge.enabled(), [l for l in orders() if l.startswith("MAP|")]), (200, True, ["MAP|XTIUSD=WTI"]))
+check("bad MT5 name refused", A.app.test_client().post("/api/bot", json={"symbol": {"market": "XTIUSD", "mt5": "a|b;c=d"}},
+      headers={"Host": "127.0.0.1:%d" % A.PORT, "X-Board": "1"}).status_code, 400)
+A.bridge.set_symbol("XTIUSD", "")
+check("name removed", [l for l in orders() if l.startswith("MAP|")], [])
+check("page knows what MT5 lacks", A.store.snapshot()["bot"]["symbols"], {"NAS100": "USTEC", "XTIUSD": "", "GBPJPY": "GBPJPY"})
+A.bridge.ingest("BALANCE=1\r\nSYMBOLS=US30:!US30:0;NAS100:USTEC:25130.5;XTIUSD:-:0;GBPJPY:GBPJPY:191.2;\r\n")
+check("view-only market is not tradable", [(x["market"], x["mt5"], x["view_only"]) for x in A.bridge.overview()["symbols"]][:2],
+      [("US30", "", "US30"), ("NAS100", "USTEC", "")])
 
 # 5. the EA's reports become stats (simulate what SignalBoardTrader writes)
 d = COMMON / "SignalBoard"
@@ -108,7 +137,7 @@ check("report accepted", (r.status_code, A.bridge.overview()["stats"]["trades"])
 check("switch needs page header", c.post("/api/bot", json={"enabled": False}, headers=H).status_code, 403)
 check("switch from page", c.post("/api/bot", json={"enabled": False}, headers=dict(H, **{"X-Board": "1"})).get_json()["enabled"], False)
 
-for f in ("signals.json", "trades.json", "channels.json", "results.json", "bot_orders.json", "bot_state.json", "bot_settings.json"):
+for f in ("signals.json", "trades.json", "channels.json", "results.json", "bot_orders.json", "bot_state.json", "bot_settings.json", "markets.json"):
     try: os.remove(os.path.join(PROJECT, f))
     except FileNotFoundError: pass
 print("FAILS:", fails)

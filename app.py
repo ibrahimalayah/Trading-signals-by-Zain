@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request
 
 import image_signals
+import markets
 import mt5_bridge
 import price_feed
 import price_tracker
@@ -60,11 +61,11 @@ BOARD_PASSWORD = _setting("BOARD_PASSWORD")
 POLL_SECONDS = max(10, int(_setting("POLL_SECONDS", "15")))
 GUESS_SYMBOL = _yes("GUESS_SYMBOL_FROM_PRICE", "yes")
 OPEN_BROWSER = _yes("OPEN_BROWSER", "no" if HOSTED else "yes")
-CHARTS = {
-    "NAS100": _setting("CHART_NAS100", _setting("CHART_SYMBOL", "OANDA:NAS100USD")),
-    "XAUUSD": _setting("CHART_XAUUSD", "OANDA:XAUUSD"),
-    "US30": _setting("CHART_US30", "OANDA:US30USD"),
-}
+# Every market has a chart (markets.py). CHART_<MARKET>=... in .env picks a different one.
+_chart_choice = {"NAS100": _setting("CHART_SYMBOL")} if _setting("CHART_SYMBOL") else {}
+_chart_choice.update({k[6:].upper(): v.strip() for k, v in os.environ.items()
+                      if k.startswith("CHART_") and k != "CHART_SYMBOL" and v.strip()})
+CHARTS = markets.all_charts(_chart_choice)
 FINNHUB_API_KEY = _setting("FINNHUB_API_KEY")
 PRICE_SYMBOLS = {
     "NAS100": _setting("PRICE_NAS100", "OANDA:NAS100_USD"),
@@ -85,6 +86,7 @@ BOT_TOKEN = _setting("BOT_TOKEN")
 DUP_WINDOW = 15 * 60         # same levels from another channel within 15 min = a copy
 
 book = ChannelBook(Blob(BASE, "channels.json"), START_CHANNELS)
+seen_markets = markets.Seen(Blob(BASE, "markets.json"))     # markets the channels trade -> chart buttons
 results = ResultsBook(Blob(BASE, "results.json"))
 
 TG = telegram_reader.TelegramConfig(
@@ -124,6 +126,9 @@ def _reward_risk(sig):
 bridge = mt5_bridge.Bridge(Blob(BASE, "bot_orders.json"), Blob(BASE, "bot_state.json"),
                            Blob(BASE, "bot_settings.json"), mode=BOT_MODE)
 
+bridge.market_names = lambda: list(dict.fromkeys(
+    seen_markets.tabs() + [n for _, group in markets.CATALOG for n in group]))
+
 tracker = price_tracker.Tracker(
     PRICE_SYMBOLS, TRADES_FILE,
     backfill=price_feed.finnhub_backfill(FINNHUB_API_KEY, PRICE_SYMBOLS) if FINNHUB_API_KEY else None,
@@ -161,6 +166,8 @@ class Store:
         """From the Telegram reader. Returns True if the text is a signal (new or already known)."""
         sig = parse_signal(text, guess_symbol_from_price=GUESS_SYMBOL)
         if not sig:
+            # "XTIUSD looking bearish" is not a signal, but that market still gets a chart button.
+            seen_markets.note(markets.mentioned(text), _ts(posted_at))
             return False
         self.add_signal(sig, channel, msg_id, text, posted_at, link, live)
         return True
@@ -192,6 +199,7 @@ class Store:
         """live=True: the message just arrived (alerts and the MT5 bot). False: loaded from history."""
         key = "%s/%s" % (channel, msg_id)
         posted_ts = _ts(posted_at)
+        seen_markets.note(sig.get("symbol"), posted_ts)
         sig.setdefault("source", "text")
         sig.update({"id": key, "msg_id": msg_id, "channel": channel, "posted_at": posted_at,
                     "link": link, "raw": (text or "")[:1500], "rr": _reward_risk(sig),
@@ -289,7 +297,9 @@ class Store:
         b = bridge.overview()
         bot = {k: b[k] for k in ("mode", "enabled", "connected", "last_seen_age")}
         bot["stats"] = b["stats"]
+        bot["symbols"] = {x["market"]: x["mt5"] for x in b["symbols"]} if b["connected"] else {}
         return {"signals": out, "status": status, "prices": tracker.markets(), "bot": bot,
+                "markets": seen_markets.tabs(),
                 "server_time": datetime.now(timezone.utc).isoformat()}
 
 
@@ -494,7 +504,7 @@ def healthz():
 
 @app.route("/")
 def home():
-    return render_template("index.html", charts=CHARTS)
+    return render_template("index.html", charts=CHARTS, catalog=markets.CATALOG)
 
 
 @app.route("/api/signals")
@@ -526,9 +536,16 @@ def api_bot():
 
 @app.route("/api/bot", methods=["POST"])
 def api_bot_switch():
-    on = bool((request.get_json(silent=True) or {}).get("enabled"))
-    bridge.set_enabled(on)
-    print("%s  MT5 bot switched %s on the page" % (time.strftime("%H:%M:%S"), "ON" if on else "OFF"))
+    body = request.get_json(silent=True) or {}
+    if "enabled" in body:
+        on = bool(body.get("enabled"))
+        bridge.set_enabled(on)
+        print("%s  MT5 bot switched %s on the page" % (time.strftime("%H:%M:%S"), "ON" if on else "OFF"))
+    if isinstance(body.get("symbol"), dict):            # "NAS100 is called USTEC in my MT5"
+        sym = body["symbol"]
+        if not bridge.set_symbol(sym.get("market"), sym.get("mt5")):
+            return jsonify({"error": "That name can't be used."}), 400
+        print("%s  MT5 name for %s set to %r on the page" % (time.strftime("%H:%M:%S"), sym.get("market"), sym.get("mt5")))
     return jsonify(bridge.overview())
 
 

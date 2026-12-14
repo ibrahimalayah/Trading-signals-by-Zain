@@ -18,6 +18,8 @@ Expert Advisor, which refuses to run on real-money accounts.
 - **Channel ranking** by measured results (average R and win rate over 30 days), not by followers
 - **Channel search** through Telegram's own search; channels Telegram flags as scam/fake can't be added
 - **Voice alerts** ("NASDAQ BUY NOW!" / "NASDAQ SELL NOW!") with mute and no repeats
+- **A chart button for every market your channels trade** (GBPJPY, XTIUSD, …), plus a list of all others;
+  a new signal opens its chart
 - **Any market** in text signals (indices, metals, oil, forex, crypto) and **chart pictures** with SL/TP
   drawn on them (read with Claude's vision, optional `ANTHROPIC_API_KEY`)
 - **MT5 bot** (`mt5/SignalBoardTrader.mq5`): places every new signal in MetaTrader 5 with maximum lots,
@@ -84,6 +86,12 @@ it every second and, for each new order:
 - **maximum lots**: the most the free margin allows (90% of it by default) and never above the broker's maximum
 - always sets the signal's **SL** and **TP1**
 - reports back: actions, closed trades (TP/SL/other), wins, losses, win rate, net profit → **Bot** tab
+- the **Bot** tab also lists which of the board's markets this MT5 account has (and under which name);
+  a signal for a market MT5 doesn't have is skipped, and a symbol whose price is far from the signal's
+  entry is treated as a different market and not traded. Click a market there to type its MT5 name yourself.
+  Shares and funds are never used (on big servers "WTI", "DAX" or "BTC" are also tickers), and a market the
+  broker shows but doesn't let the account trade is marked *view-only* (MetaQuotes-Demo does this with
+  all indices: use a broker's demo account that can trade NAS100, US30 and oil)
 
 Setup in MetaTrader 5 (once):
 1. *Tools → Options → Expert Advisors*: tick **Allow algorithmic trading**.
@@ -108,12 +116,11 @@ Good to know:
 
 ### Keep it running with the lid closed
 
-The board and MT5 run on the Mac, so the Mac must not sleep:
-```bash
-bash keep_awake.command        # stays awake with the lid closed (asks for your Mac password)
-bash keep_awake.command off    # back to normal
-```
-Keep the Mac on its charger, on a desk — never closed in a bag while it runs.
+The board and MT5 run on the Mac, so the Mac must not sleep. `bash start.command` takes care of it:
+while the board runs **and the charger is plugged in**, `keep_awake.py` asks macOS not to sleep when the
+lid closes (no password, nothing is changed permanently; it ends when the board stops). On battery the
+Mac sleeps as usual. `keep_awake.log` shows what it did, including a line if the Mac slept anyway.
+Keep the Mac on a desk — never closed in a bag while it runs.
 For true 24/7 without the Mac: run the board on Render (above) and the EA on a VPS (for example MT5's
 built-in *Virtual Hosting*) with `Bridge = Web`, `BoardUrl` = the board's https address and `BotToken`
 = the board's `BOT_TOKEN` (add the address under *Allow WebRequest for listed URL*).
@@ -155,7 +162,8 @@ Tests:
 | `image_signals.py` | Reads trades from chart pictures (Claude vision, optional) |
 | `mt5_bridge.py` | Hands new signals to the MT5 EA and reads its reports (files or web) |
 | `mt5/SignalBoardTrader.mq5` | The MT5 Expert Advisor: demo only, max lots, SL + TP1, stats |
-| `keep_awake.command` | Keeps the Mac running with the lid closed |
+| `keep_awake.py` | Keeps the Mac running with the lid closed (charger in, no password) |
+| `markets.py` | The chart for every market, and which markets the channels trade |
 | `mt5_launch.py` | Opens MetaTrader 5 on the Mac with the bot already attached |
 | `results.py` | Per-channel track record and ranking (average R, win rate) |
 | `channels.py` | The list of followed channels (`channels.json`) |

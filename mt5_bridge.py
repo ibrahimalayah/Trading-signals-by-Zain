@@ -19,6 +19,7 @@ The board itself never places a trade. The EA does, and only on demo accounts.
 """
 import glob
 import json
+import re
 import os
 import threading
 import time
@@ -54,6 +55,22 @@ def common_files_dirs():
     return out
 
 
+def _symbols(text):
+    """'NAS100:USTEC:25130.5;XTIUSD:-:0;' from the EA -> [{market, mt5, price}] ('' = MT5 doesn't have it)."""
+    out = []
+    for part in (text or "").split(";"):
+        f = part.split(":")
+        if len(f) == 3 and f[0]:
+            try:
+                price = float(f[2])
+            except ValueError:
+                price = 0.0
+            view_only = f[1][1:] if f[1].startswith("!") else ""     # in MT5, but trading it is switched off
+            out.append({"market": f[0], "mt5": "" if f[1] == "-" or view_only else f[1], "price": price or None,
+                        "view_only": view_only})
+    return out
+
+
 class Bridge:
     def __init__(self, blob_orders, blob_state, blob_settings, mode="files"):
         self.lock = threading.Lock()
@@ -62,6 +79,7 @@ class Bridge:
         self.orders = self._load(blob_orders, {"next_id": 1, "orders": []})
         self.state = self._load(blob_state, {"status": {}, "execs": {}, "deals": {}, "seen_at": 0, "where": ""})
         self.settings = self._load(blob_settings, {"enabled": True})
+        self.market_names = None                 # set by the app: a function returning the board's markets
 
     @staticmethod
     def _load(blob, default):
@@ -79,6 +97,26 @@ class Bridge:
     # ------------------------------------------------------------ orders --
     def enabled(self):
         return bool(self.settings.get("enabled", True))
+
+    def symbol_map(self):
+        with self.lock:
+            return dict(self.settings.get("symbol_map") or {})
+
+    def set_symbol(self, market, mt5_name):
+        """'NAS100 is called USTEC in my MT5'. An empty name removes the entry. Returns True if accepted."""
+        market, mt5_name = str(market or "").strip().upper(), str(mt5_name or "").strip()
+        if not re.fullmatch(r"[A-Z0-9]{2,12}", market) or not re.fullmatch(r"[A-Za-z0-9._#+!$&-]{0,32}", mt5_name):
+            return False
+        with self.lock:
+            m = dict(self.settings.get("symbol_map") or {})
+            if mt5_name:
+                m[market] = mt5_name
+            else:
+                m.pop(market, None)
+            self.settings["symbol_map"] = m
+            self._save(self.b_settings, self.settings)
+        self.publish()
+        return True
 
     def set_enabled(self, on):
         with self.lock:
@@ -109,6 +147,15 @@ class Bridge:
         """What the EA reads: on/off switch + recent orders."""
         now = time.time()
         lines = ["ENABLED|%d" % (1 if self.enabled() else 0)]
+        try:
+            names = [n for n in (self.market_names() if self.market_names else []) if n.isalnum()][:80]
+        except Exception:
+            names = []
+        smap = self.symbol_map()
+        if smap:         # names the user chose on the Bot tab: "this market is called ... in my MT5"
+            lines.append("MAP|" + ";".join("%s=%s" % kv for kv in sorted(smap.items())))
+        if names:        # so the EA can find these markets in MT5 ahead of time and report what it found
+            lines.append("MARKETS|" + ",".join(names))
         with self.lock:
             for o in self.orders["orders"]:
                 if now - o["created_ts"] <= ORDER_MAX_AGE:
@@ -135,7 +182,7 @@ class Bridge:
     # ----------------------------------------------------------- reports --
     def ingest(self, text, where=""):
         """Reads the EA's report lines (status, executions, deals)."""
-        status, execs, deals = {}, {}, {}
+        status, execs, deals, cands = {}, {}, {}, {}
         for raw in (text or "").splitlines():
             line = raw.strip().lstrip("﻿")
             if not line:
@@ -146,6 +193,11 @@ class Bridge:
                     execs[f[1]] = {"order_id": f[1], "time": int(float(f[2] or 0)), "symbol": f[3], "side": f[4],
                                    "kind": f[5], "lots": f[6], "price": f[7], "sl": f[8], "tp": f[9],
                                    "ticket": f[10], "status": f[11], "reason": "|".join(f[12:])}
+            elif line.startswith("CAND|"):          # a symbol in MT5 that could be this market
+                f = line.split("|")
+                if len(f) >= 5:
+                    cands.setdefault(f[1], []).append({"name": f[2], "description": f[3], "path": f[4],
+                                                       "mode": f[5] if len(f) > 5 else ""})
             elif line.startswith("DEAL|"):
                 f = line.split("|")
                 if len(f) >= 12:
@@ -157,6 +209,8 @@ class Bridge:
                 k, v = line.split("=", 1)
                 status[k.strip()] = v.strip()
         with self.lock:
+            if cands:
+                self.state["candidates"] = cands
             if status:
                 self.state["status"] = status
                 self.state["seen_at"] = time.time()
@@ -184,7 +238,7 @@ class Bridge:
             return
         d = best[1]
         text = ""
-        for name in ("status.txt", "executions.txt", "deals.txt"):
+        for name in ("status.txt", "executions.txt", "deals.txt", "candidates.txt"):
             try:
                 text += (d / name).read_text(encoding="utf-8", errors="replace") + "\n"
             except OSError:
@@ -228,6 +282,12 @@ class Bridge:
             seen = self.state.get("seen_at", 0)
             execs = sorted(self.state["execs"].values(), key=lambda e: -e["time"])[:40]
             deals = sorted(self.state["deals"].values(), key=lambda d: -d["close_time"])
+            cands = dict(self.state.get("candidates") or {})
+            smap = dict(self.settings.get("symbol_map") or {})
+        symbols = _symbols(st.get("SYMBOLS"))
+        for x in symbols:
+            x["candidates"] = cands.get(x["market"], [])[:15]
+            x["chosen"] = smap.get(x["market"], "")
         age = time.time() - seen if seen else None
         connected = age is not None and age < CONNECTED_SECONDS
         wins = sum(1 for d in deals if d["profit"] > 0)
@@ -243,5 +303,5 @@ class Bridge:
                       "win_rate": round(100.0 * wins / len(deals)) if deals else None, "net": net,
                       "tp_hits": sum(1 for d in deals if d["reason"] == "TP"),
                       "sl_hits": sum(1 for d in deals if d["reason"] == "SL")},
-            "execs": execs, "deals": deals[:40],
+            "execs": execs, "deals": deals[:40], "symbols": symbols,
         }
