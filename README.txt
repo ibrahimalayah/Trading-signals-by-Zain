@@ -164,7 +164,10 @@ One-time setup in MetaTrader 5:
 That's it. On the board, the "MT5 bot" box at the top turns green, and the "Bot" tab
 on the right shows: trades, wins, losses, win rate, net profit, and what the bot did
 with each signal (opened, limit order, or skipped — with the reason).
-Starting the board (bash start.command) also opens MetaTrader 5.
+Starting the board (bash start.command) also opens MetaTrader 5 WITH the bot already attached,
+so you can skip the 4 steps above. Open MetaTrader 5 this way (not from the Dock): a bot attached
+by start.command is not remembered by MetaTrader 5 after you close it. If you did the 4 steps by
+hand once, it is remembered.
 
 What the bot does with a signal
 - Price at or near the entry: buys/sells right away.

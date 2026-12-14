@@ -34,10 +34,9 @@ fi
 
 [ -f .env ] || cp .env.example .env
 
-# Open MetaTrader 5 too (the MT5 bot runs inside it), if it's installed and not open yet.
+# Open MetaTrader 5 too, with the Signal Board bot attached to a chart, if it isn't open yet.
 if [ -d "/Applications/MetaTrader 5.app" ] && ! pgrep -f "terminal64.exe" >/dev/null 2>&1; then
-  echo "Opening MetaTrader 5…"
-  open -g -a "MetaTrader 5"
+  python3 mt5_launch.py || open -g -a "MetaTrader 5"
 fi
 
 python3 app.py

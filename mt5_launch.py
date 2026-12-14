@@ -1,0 +1,72 @@
+"""Open MetaTrader 5 on the Mac with the Signal Board bot already attached to a chart.
+
+MT5 can start with a small settings file that says "open this chart and put this Expert Advisor
+on it". We build that file from MT5's own settings (so the saved account and options stay the same)
+and start MT5 with it. Nothing here logs in, changes the account or places trades.
+
+    python3 mt5_launch.py          # open MT5 with the bot attached (does nothing if MT5 is open)
+"""
+import os
+import re
+import subprocess
+import sys
+
+APP = "/Applications/MetaTrader 5.app"
+WINE = APP + "/Contents/SharedSupport/wine/bin/wine"
+PREFIX = os.path.expanduser("~/Library/Application Support/net.metaquotes.wine.metatrader5")
+MT5 = PREFIX + "/drive_c/Program Files/MetaTrader 5"
+START_DIR = PREFIX + "/drive_c/SignalBoard"          # no spaces: MT5 can't read /config paths with spaces
+EXPERT = "SignalBoardTrader"
+CHART_SYMBOL = os.environ.get("MT5_BOT_CHART", "EURUSD")
+
+
+def running():
+    return subprocess.call(["pgrep", "-f", "terminal64.exe"], stdout=subprocess.DEVNULL) == 0
+
+
+def _set(text, section, key, value):
+    m = re.search(r"(?ms)^\[%s\]\r?\n(.*?)(?=^\[|\Z)" % section, text)
+    if not m:
+        return text.rstrip("\r\n") + "\r\n[%s]\r\n%s=%s\r\n" % (section, key, value)
+    body = m.group(1)
+    if re.search(r"(?m)^%s=" % key, body):
+        body = re.sub(r"(?m)^%s=[^\r\n]*" % key, "%s=%s" % (key, value), body)
+    else:
+        body = "%s=%s\r\n" % (key, value) + body
+    return text[:m.start(1)] + body + text[m.end(1):]
+
+
+def build_config():
+    raw = open(MT5 + "/config/common.ini", "rb").read()
+    text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+    text = re.sub(r"(?ms)^\[StartUp\].*?(?=^\[|\Z)", "", text)
+    text = _set(text, "Experts", "AllowLiveTrading", "1")
+    text = _set(text, "Experts", "Enabled", "1")
+    text = text.rstrip("\r\n") + "\r\n[StartUp]\r\nExpert=%s\r\nSymbol=%s\r\nPeriod=H1\r\n" % (EXPERT, CHART_SYMBOL)
+    os.makedirs(START_DIR, exist_ok=True)
+    with open(START_DIR + "/start.ini", "wb") as f:
+        f.write(b"\xff\xfe" + text.encode("utf-16-le"))
+
+
+def main():
+    if not os.path.isdir(APP):
+        print("MetaTrader 5 is not installed in Applications.")
+        return 1
+    if running():
+        print("MetaTrader 5 is already open.")
+        return 0
+    if not (os.path.exists(WINE) and os.path.exists(MT5 + "/MQL5/Experts/%s.ex5" % EXPERT)):
+        subprocess.call(["open", "-g", "-a", "MetaTrader 5"])       # plain start; attach the bot by hand
+        print("Opened MetaTrader 5 (bot not found in MQL5/Experts, attach it by hand).")
+        return 0
+    build_config()
+    env = dict(os.environ, WINEPREFIX=PREFIX, WINEDEBUG="-all")
+    subprocess.Popen([WINE, "terminal64.exe", "/portable", "/config:C:\\SignalBoard\\start.ini"],
+                     cwd=MT5, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    print("Opening MetaTrader 5 with the Signal Board bot attached…")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
