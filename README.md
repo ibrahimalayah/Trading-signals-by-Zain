@@ -4,8 +4,8 @@ A website that shows a live chart next to trading signals read from Telegram cha
 every signal with live prices. It runs **online on Render** (deployed from this GitHub repo,
 password-protected) or locally on a Mac.
 
-**Read-only by design:** it never places trades, never connects to a broker and never sends
-Telegram messages.
+The board itself never places trades and never logs into a broker. Trading is done only by the MT5
+Expert Advisor, which refuses to run on real-money accounts.
 
 ## Features
 
@@ -18,6 +18,10 @@ Telegram messages.
 - **Channel ranking** by measured results (average R and win rate over 30 days), not by followers
 - **Channel search** through Telegram's own search; channels Telegram flags as scam/fake can't be added
 - **Voice alerts** ("NASDAQ BUY NOW!" / "NASDAQ SELL NOW!") with mute and no repeats
+- **Any market** in text signals (indices, metals, oil, forex, crypto) and **chart pictures** with SL/TP
+  drawn on them (read with Claude's vision, optional `ANTHROPIC_API_KEY`)
+- **MT5 bot** (`mt5/SignalBoardTrader.mq5`): places every new signal in MetaTrader 5 with maximum lots,
+  SL and TP1 — **demo accounts only** — and the **Bot** tab shows trades, wins, losses, win rate and profit
 
 ## Run it online (Render, free plan)
 
@@ -68,6 +72,54 @@ the terminal. The page opens at `http://127.0.0.1:<PORT>` (8765 by default).
 
 Step-by-step instructions for non-developers are in [README.txt](README.txt).
 
+## MT5 bot (MetaTrader 5, demo only)
+
+How it works: the board puts every **brand-new** complete signal (BUY/SELL, entry, SL, TP1) into
+MT5's shared folder `Common/Files/SignalBoard/orders.txt`. The Expert Advisor **SignalBoardTrader** reads
+it every second and, for each new order:
+
+- finds the broker's name for the market (NAS100 → USTEC/US100/…, XTIUSD → USOIL/WTI/…; or set `SymbolMap`)
+- skips it if price already passed TP1 or the SL, if it's older than 3 minutes, or if it isn't a demo account
+- **market order** if price is at/near the entry, otherwise a **limit order** at the entry (cancelled after 4 h)
+- **maximum lots**: the most the free margin allows (90% of it by default) and never above the broker's maximum
+- always sets the signal's **SL** and **TP1**
+- reports back: actions, closed trades (TP/SL/other), wins, losses, win rate, net profit → **Bot** tab
+
+Setup in MetaTrader 5 (once):
+1. *Tools → Options → Expert Advisors*: tick **Allow algorithmic trading**.
+2. *Navigator → Expert Advisors → SignalBoardTrader* → drag it onto any chart → in *Common* tick
+   **Allow Algo Trading** → OK.
+3. Make sure the **Algo Trading** button in the toolbar is green. The board's “MT5 bot” box turns green.
+
+To build from source: open `mt5/SignalBoardTrader.mq5` in MetaEditor (copy it to `MQL5/Experts/`), press
+**Compile** (F7).
+
+Good to know:
+- **Max lots** means one losing trade can lose a large part of the (demo) balance, and a small move
+  against you can reach the broker's stop-out level before the SL. While one trade uses the margin, new
+  signals are skipped with “Not enough free margin”.
+- Copies of the same trade (another channel, or a repeated post within 15 minutes) are traded once.
+- The **ON/OFF** switch on the Bot tab stops new orders; open trades keep their SL/TP.
+
+### Keep it running with the lid closed
+
+The board and MT5 run on the Mac, so the Mac must not sleep:
+```bash
+bash keep_awake.command        # stays awake with the lid closed (asks for your Mac password)
+bash keep_awake.command off    # back to normal
+```
+Keep the Mac on its charger, on a desk — never closed in a bag while it runs.
+For true 24/7 without the Mac: run the board on Render (above) and the EA on a VPS (for example MT5's
+built-in *Virtual Hosting*) with `Bridge = Web`, `BoardUrl` = the board's https address and `BotToken`
+= the board's `BOT_TOKEN` (add the address under *Allow WebRequest for listed URL*).
+
+### Chart pictures
+
+With `ANTHROPIC_API_KEY` set, new pictures that come with trading words (a market name, BUY/SELL,
+"bearish", TP/SL…) are read with Claude's vision. A picture becomes a signal only if BUY/SELL, entry,
+SL and TP are readable and agree with the text; anything unsure is skipped. Screenshots of chats and
+"proof of profit" adverts are never sent.
+
 ## Develop in VS Code
 
 1. Open this folder in VS Code (`File → Open Folder…`, or `code .` in the folder).
@@ -83,6 +135,7 @@ Tests:
 .venv/bin/python tests/test_tracker.py    # TP/SL tracking, gaps, ambiguous cases, restarts
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python tests/test_hosted.py     # online mode: password, /healthz, Key Value storage
+.venv/bin/python tests/test_bot.py        # MT5 bridge, chart pictures, web-mode endpoints
 ```
 
 ## Project layout
@@ -94,6 +147,10 @@ Tests:
 | `signal_parser.py` | Turns a message into a NAS100 / XAUUSD / US30 signal |
 | `price_feed.py` | Finnhub WebSocket live prices (+ optional 1-minute bars to fill gaps) |
 | `price_tracker.py` | Decides ACTIVE / TP1 HIT / STOP LOSS HIT / UNCLEAR / UNKNOWN |
+| `image_signals.py` | Reads trades from chart pictures (Claude vision, optional) |
+| `mt5_bridge.py` | Hands new signals to the MT5 EA and reads its reports (files or web) |
+| `mt5/SignalBoardTrader.mq5` | The MT5 Expert Advisor: demo only, max lots, SL + TP1, stats |
+| `keep_awake.command` | Keeps the Mac running with the lid closed |
 | `results.py` | Per-channel track record and ranking (average R, win rate) |
 | `channels.py` | The list of followed channels (`channels.json`) |
 | `templates/index.html` | The whole web page (HTML, CSS, JS) |

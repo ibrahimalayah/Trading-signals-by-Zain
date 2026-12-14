@@ -8,5 +8,8 @@ __pycache__/
 trades.json
 channels.json
 results.json
+bot_orders.json
+bot_state.json
+bot_settings.json
 .DS_Store
 .vscode/*.log

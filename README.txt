@@ -12,8 +12,8 @@ What it does
          NAS100 signal (gold and US30 signals get the sound only).
 
 What it does NOT do
-  It never places trades and never connects to a broker.
-  It never sends Telegram messages. It only reads one channel and shows it.
+  The board itself never places trades, never logs into a broker and never sends Telegram
+  messages. Trading is done only by the MT5 bot (Part 5), and only on a DEMO account.
 
 
 PART 1 — GET YOUR TELEGRAM API ID AND API HASH (once, 3 minutes)
@@ -147,7 +147,65 @@ while the market is open), your free Finnhub plan may not include that market.
 The app then shows UNKNOWN for it — it never makes up a result.
 
 
-PART 5 — MORE CHANNELS AND THE RANKING
+PART 5 — THE MT5 BOT (MetaTrader 5, demo account only)
+-----------------------------------------------------
+The bot takes every NEW signal from the board and places it in MetaTrader 5:
+maximum lots, the signal's stop loss (SL) and take profit 1 (TP1).
+It only works on a DEMO account — on a real-money account it refuses to trade.
+
+One-time setup in MetaTrader 5:
+1. Menu Tools -> Options -> tab "Expert Advisors": tick "Allow algorithmic trading". OK.
+2. Left side, "Navigator" -> "Expert Advisors" -> find "SignalBoardTrader".
+   (If you don't see it, right-click "Expert Advisors" -> Refresh.)
+3. Drag "SignalBoardTrader" onto any chart (for example EURUSD).
+   In the window that opens, tab "Common": tick "Allow Algo Trading". Click OK.
+4. In the top toolbar, the "Algo Trading" button must be green (click it if not).
+
+That's it. On the board, the "MT5 bot" box at the top turns green, and the "Bot" tab
+on the right shows: trades, wins, losses, win rate, net profit, and what the bot did
+with each signal (opened, limit order, or skipped — with the reason).
+Starting the board (bash start.command) also opens MetaTrader 5.
+
+What the bot does with a signal
+- Price at or near the entry: buys/sells right away.
+- Price moved away: places a limit order at the entry, cancelled after 4 hours if not filled.
+- Price already past TP1 or the SL: skips it (too late).
+- Signal older than 3 minutes (for example MT5 was closed): skips it.
+- The same trade posted twice (or by a copy channel): trades it once.
+- Switch the bot ON/OFF on the Bot tab. Open trades keep their SL and TP when it's off.
+
+Be aware: "maximum lots" uses almost all of the free margin. One losing trade can take a
+big part of the demo balance, and the broker may close the trade (stop-out) before the SL.
+While one trade is open, new signals are skipped ("Not enough free margin").
+
+
+PART 6 — KEEP IT RUNNING WITH THE LID CLOSED
+--------------------------------------------
+The board and MetaTrader 5 run on your Mac, so the Mac must stay awake.
+In Terminal, inside the folder:
+
+    bash keep_awake.command
+
+It asks for your Mac password once. Now you can close the lid and both keep running.
+Keep the Mac on the charger and on a desk (never closed in a bag while it runs).
+To go back to normal sleep:
+
+    bash keep_awake.command off
+
+
+PART 7 — TRADES FROM CHART PICTURES (optional)
+----------------------------------------------
+Some channels post "XTIUSD looking bearish" with a chart picture showing the stop loss
+and target. The board can read those pictures with Claude (an AI that can see images).
+1. Get a key at https://console.anthropic.com (it costs a little per picture read).
+2. open -e .env   -> paste it after  ANTHROPIC_API_KEY=   -> save, restart the board.
+Only new pictures that come with trading words are read (a market name, BUY/SELL,
+bearish/bullish, TP/SL...). Screenshots of chats or "profit proof" adverts are never read.
+A picture becomes a trade only if BUY/SELL, entry, SL and TP are clear and match the text.
+Those signals show a "CHART PICTURE" tag on their card.
+
+
+PART 8 — MORE CHANNELS AND THE RANKING
 --------------------------------------
 Follow several channels (up to 20). Click the "Channels" tab at the top of the
 right side.

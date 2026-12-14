@@ -26,6 +26,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request
 
+import image_signals
+import mt5_bridge
 import price_feed
 import price_tracker
 import telegram_reader
@@ -74,6 +76,12 @@ SIGNALS_FILE = Blob(BASE, "signals.json")
 TRADES_FILE = Blob(BASE, "trades.json")
 MAX_SIGNALS = 1500
 ALERT_MAX_AGE = 10 * 60      # only messages posted in the last 10 min count as "brand new"
+# Chart pictures (optional): read with Claude's vision through the Anthropic API.
+ANTHROPIC_API_KEY = _setting("ANTHROPIC_API_KEY")
+IMAGE_MODEL = _setting("IMAGE_MODEL", "claude-sonnet-5-5")
+# MetaTrader 5 bot: "files" = MT5 on this Mac, "web" = EA on a VPS calling this board, "off".
+BOT_MODE = _setting("BOT_MODE", "web" if HOSTED else "files").lower()
+BOT_TOKEN = _setting("BOT_TOKEN")
 DUP_WINDOW = 15 * 60         # same levels from another channel within 15 min = a copy
 
 book = ChannelBook(Blob(BASE, "channels.json"), START_CHANNELS)
@@ -113,6 +121,9 @@ def _reward_risk(sig):
         return None
 
 
+bridge = mt5_bridge.Bridge(Blob(BASE, "bot_orders.json"), Blob(BASE, "bot_state.json"),
+                           Blob(BASE, "bot_settings.json"), mode=BOT_MODE)
+
 tracker = price_tracker.Tracker(
     PRICE_SYMBOLS, TRADES_FILE,
     backfill=price_feed.finnhub_backfill(FINNHUB_API_KEY, PRICE_SYMBOLS) if FINNHUB_API_KEY else None,
@@ -134,7 +145,7 @@ class Store:
                     s["msg_id"], s["id"] = s["id"], "%s/%s" % (s.get("channel"), s["id"])
                 s.setdefault("symbol", "NAS100")
                 s.setdefault("symbol_guessed", False)
-                if s.get("raw"):
+                if s.get("raw") and s.get("source") != "chart":
                     # Read saved messages again with the current parser, so parser fixes
                     # also correct (or remove) signals saved earlier.
                     fresh = parse_signal(s["raw"], guess_symbol_from_price=GUESS_SYMBOL)
@@ -146,13 +157,42 @@ class Store:
         except Exception:
             self.signals = {}
 
-    def add_message(self, channel, msg_id, text, posted_at, link, live=True):
-        """live=True: the message just arrived (alerts allowed). False: loaded from history."""
+    def on_text(self, channel, msg_id, text, posted_at, link, live=True):
+        """From the Telegram reader. Returns True if the text is a signal (new or already known)."""
         sig = parse_signal(text, guess_symbol_from_price=GUESS_SYMBOL)
         if not sig:
             return False
+        self.add_signal(sig, channel, msg_id, text, posted_at, link, live)
+        return True
+
+    def on_picture(self, channel, msg_id, image, context, posted_at, link):
+        """A new chart picture from Telegram: read the trade from it (if a picture key is set)."""
+        if not ANTHROPIC_API_KEY:
+            print("%s  @%s  chart picture skipped — add ANTHROPIC_API_KEY to read pictures" % (
+                time.strftime("%H:%M:%S"), channel))
+            return
+        try:
+            sig, note = image_signals.read_chart(image, context, ANTHROPIC_API_KEY, IMAGE_MODEL)
+        except Exception as e:
+            sig, note = None, "Picture reader failed: %s" % e
+        if not sig:
+            print("%s  @%s  chart picture: %s" % (time.strftime("%H:%M:%S"), channel, note))
+            return
+        sig["source"] = "chart"
+        sig["note"] = note
+        self.add_signal(sig, channel, msg_id, (context or "") + "\n[read from a chart picture]", posted_at, link,
+                        live=True)
+
+    def add_message(self, channel, msg_id, text, posted_at, link, live=True):
+        """Parse a text and store it if it is a signal. Returns True if it was new or changed."""
+        sig = parse_signal(text, guess_symbol_from_price=GUESS_SYMBOL)
+        return bool(sig) and self.add_signal(sig, channel, msg_id, text, posted_at, link, live)
+
+    def add_signal(self, sig, channel, msg_id, text, posted_at, link, live=True):
+        """live=True: the message just arrived (alerts and the MT5 bot). False: loaded from history."""
         key = "%s/%s" % (channel, msg_id)
         posted_ts = _ts(posted_at)
+        sig.setdefault("source", "text")
         sig.update({"id": key, "msg_id": msg_id, "channel": channel, "posted_at": posted_at,
                     "link": link, "raw": (text or "")[:1500], "rr": _reward_risk(sig),
                     "received_at": datetime.now(timezone.utc).isoformat(),
@@ -163,6 +203,15 @@ class Store:
                 return False
             if old:                       # an edited message is never "brand new" again
                 sig["received_at"], sig["live"] = old.get("received_at"), old.get("live", False)
+            # A copy of a signal another channel posted in the last 15 minutes?
+            copy_of = None
+            if posted_ts:
+                for o in self.signals.values():
+                    if (o["id"] != key           # the same trade again (another channel, or a repeat post)
+                            and all(o.get(k) == sig.get(k) for k in ("symbol", "side", "entry", "sl", "tp1"))
+                            and 0 <= posted_ts - (_ts(o.get("posted_at")) or 0) <= DUP_WINDOW):
+                        copy_of = o["id"]
+                        break
             self.signals[key] = sig
             keep = sorted(self.signals, key=lambda k: _ts(self.signals[k].get("posted_at")) or 0,
                           reverse=True)[:MAX_SIGNALS]
@@ -172,8 +221,14 @@ class Store:
         if posted_ts:
             results.record_signal(key, channel, sig["symbol"], sig["side"], posted_ts, sig["rr"])
             tracker.add_signal(sig, posted_ts)
-        print("%s  @%s  %s %s  entry %s  SL %s  TP1 %s" % (time.strftime("%H:%M:%S"), channel, sig["symbol"],
-                                                         sig["side"], sig["entry"], sig["sl"], sig["tp1"]))
+        sent = ""
+        # Brand-new, complete signals go to the MT5 bot (copies of another channel's signal don't).
+        if sig.get("live") and not old and not copy_of and posted_ts and sig.get("levels_ok"):
+            oid = bridge.offer(sig, key, posted_ts)
+            sent = "  -> MT5 bot (order %s)" % oid if oid else ""
+        print("%s  @%s  %s %s  entry %s  SL %s  TP1 %s%s%s" % (
+            time.strftime("%H:%M:%S"), channel, sig["symbol"], sig["side"], sig["entry"], sig["sl"], sig["tp1"],
+            "  [chart picture]" if sig["source"] == "chart" else "", sent))
         return True
 
     def set_status(self, state, title, detail, **extra):
@@ -202,7 +257,7 @@ class Store:
     def snapshot(self):
         """Today's signals from followed channels (Mac's local day), newest first, with trade status."""
         fields = ("id", "channel", "symbol", "symbol_guessed", "side", "entry", "sl", "tp1", "rr",
-                  "levels_ok", "posted_at", "received_at", "live", "link")
+                  "levels_ok", "posted_at", "received_at", "live", "link", "source", "note")
         followed = {n.lower(): n for n in book.names()}
         with self.lock:
             todays = [s for s in self.signals.values()
@@ -219,6 +274,7 @@ class Store:
             item["channel_title"] = ch.get("title") or s["channel"]
             item["channel_scam"] = ch.get("scam", False)
             item["rating"] = stats.get(s["channel"].lower())
+            item["bot"] = bridge.action_for(s["id"])
             # Same signal already posted by another channel? (copy-paste channels are common)
             ts = _ts(s["posted_at"])
             earlier = [o for o in todays if o["channel"].lower() != s["channel"].lower()
@@ -230,7 +286,10 @@ class Store:
                     item["dup_of"] = {"channel": first["channel"],
                                       "minutes": int((ts - _ts(first["posted_at"])) // 60)}
             out.append(item)
-        return {"signals": out, "status": status, "prices": tracker.markets(),
+        b = bridge.overview()
+        bot = {k: b[k] for k in ("mode", "enabled", "connected", "last_seen_age")}
+        bot["stats"] = b["stats"]
+        return {"signals": out, "status": status, "prices": tracker.markets(), "bot": bot,
                 "server_time": datetime.now(timezone.utc).isoformat()}
 
 
@@ -343,10 +402,20 @@ def start_prices():
     price_feed.FinnhubFeed(FINNHUB_API_KEY, tracker).start()
 
 
+def start_bot_bridge():
+    if BOT_MODE == "files":
+        threading.Thread(target=bridge.run_file_loop, daemon=True).start()
+        print("  MT5 bot: sharing trades through MT5's Common/Files/SignalBoard folder%s" % (
+            "" if bridge.enabled() else " (switched OFF on the page)"))
+    elif BOT_MODE == "web":
+        print("  MT5 bot: web mode — %s" % ("ready" if BOT_TOKEN else "set BOT_TOKEN to allow the EA to connect"))
+
+
 def start_reading(interactive):
     """Checks the setup, logs in if needed (in Terminal), then starts listening."""
     global reader
     start_prices()
+    start_bot_bridge()
     if SOURCE == "web":
         threading.Thread(target=run_web_reader, daemon=True).start()
         return
@@ -367,7 +436,8 @@ def start_reading(interactive):
             return
 
     store.set_status("connecting", "Connecting…", "Connecting to Telegram…")
-    reader = telegram_reader.Reader(TG, book, store.add_message, store.set_status)
+    reader = telegram_reader.Reader(TG, book, store.on_text, store.set_status,
+                                    on_picture=store.on_picture, picture_wanted=image_signals.worth_reading)
     threading.Thread(target=reader.run_forever, daemon=True).start()
 
 
@@ -384,6 +454,12 @@ def _password_ok():
 @app.before_request
 def guard():
     if request.path == "/healthz":                   # keep-awake pings and Render's health check
+        return None
+    if request.path in ("/api/bot/feed", "/api/bot/report"):
+        # The MT5 EA (web mode) proves itself with BOT_TOKEN, not the board password.
+        given = request.headers.get("X-Bot-Token", "")
+        if BOT_MODE != "web" or not BOT_TOKEN or not hmac.compare_digest(given.encode(), BOT_TOKEN.encode()):
+            abort(403)
         return None
     if HOSTED:
         # Online: everything needs the board password (any user name).
@@ -441,6 +517,30 @@ def api_add_channel():
 def api_remove_channel(name):
     ok, message = book.remove(name)
     return jsonify({"ok": ok, "message": message}), (200 if ok else 404)
+
+
+@app.route("/api/bot", methods=["GET"])
+def api_bot():
+    return jsonify(bridge.overview())
+
+
+@app.route("/api/bot", methods=["POST"])
+def api_bot_switch():
+    on = bool((request.get_json(silent=True) or {}).get("enabled"))
+    bridge.set_enabled(on)
+    print("%s  MT5 bot switched %s on the page" % (time.strftime("%H:%M:%S"), "ON" if on else "OFF"))
+    return jsonify(bridge.overview())
+
+
+@app.route("/api/bot/feed")
+def api_bot_feed():
+    return Response(bridge.feed_text(), mimetype="text/plain")
+
+
+@app.route("/api/bot/report", methods=["POST"])
+def api_bot_report():
+    bridge.ingest(request.get_data(as_text=True)[:500000], where="web")
+    return Response("OK", mimetype="text/plain")
 
 
 @app.route("/api/discover")

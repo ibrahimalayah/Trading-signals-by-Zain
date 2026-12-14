@@ -46,6 +46,10 @@ services:
         sync: false
       - key: FINNHUB_API_KEY            # optional: live prices for trade tracking
         sync: false
+      - key: ANTHROPIC_API_KEY          # optional: read trades from chart pictures
+        sync: false
+      - key: BOT_TOKEN                  # optional: secret for the MT5 EA in web mode (on a VPS)
+        sync: false
 
   - type: keyvalue
     name: signal-board-data

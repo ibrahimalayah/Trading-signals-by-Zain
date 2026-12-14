@@ -36,7 +36,7 @@
   @keyframes pulse{50%{opacity:.35}}
   .tg-text{display:flex;flex-direction:column;min-width:0}
   .tg-title{font-weight:650;font-size:13px;white-space:nowrap}
-  .tg-detail{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw}
+  .tg-detail{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:19vw}
 
   .layout{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:12px;padding:12px}
   .box{background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
@@ -83,6 +83,24 @@
   .tag.scam{background:rgba(244,63,94,.2);color:var(--sell)}
   .tag.ok{color:var(--accent)}
   .dup{font-size:11px;color:var(--warn);margin:-4px 0 8px}
+  /* bot tab */
+  #botView{overflow:auto;padding:12px;flex:1;font-size:12px}
+  .switch{width:100%;padding:10px;font-size:13px;font-weight:700;border-radius:10px;margin-bottom:10px}
+  .switch.on{background:rgba(34,197,94,.15);border-color:rgba(34,197,94,.55);color:var(--buy)}
+  .switch.off{background:rgba(138,151,171,.12);color:var(--muted)}
+  .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
+  .tile{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px;text-align:center}
+  .tile b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+  .tile span{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.4px}
+  .kvs{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:6px 0 12px}
+  .kvs dt{color:var(--muted)} .kvs dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+  .act{padding:7px 0;border-bottom:1px solid #1a2638;line-height:1.35}
+  .act .t{color:var(--muted);font-size:11px}
+  .botline{margin-top:8px;font-size:11px;color:var(--muted)}
+  .botline b{color:var(--text);font-weight:600}
+  .src{font-size:10px;font-weight:700;color:var(--accent);border:1px solid rgba(56,189,248,.4);padding:1px 6px;border-radius:5px}
+  h4{margin:12px 0 4px;font-size:12px}
+
   /* channels tab */
   #chView{overflow:auto;padding:12px;flex:1;font-size:12px}
   .ch-intro{color:var(--muted);line-height:1.45;margin-bottom:10px}
@@ -179,9 +197,13 @@
     <i class="dot"></i>
     <div class="tg-text"><span class="tg-title" id="pxTitle">Prices: starting…</span><span class="tg-detail" id="pxDetail"></span></div>
   </div>
+  <div class="tg" id="botPill" title="">
+    <i class="dot"></i>
+    <div class="tg-text"><span class="tg-title" id="botTitle">MT5 bot: …</span><span class="tg-detail" id="botDetail"></span></div>
+  </div>
   <div class="spacer"></div>
   <button id="alerts" title="Voice + sound alert for new signals">🔊 Alerts on</button>
-  <span class="readonly">View only · no trading</span>
+  <span class="readonly" title="The MT5 bot refuses real-money accounts">Bot trades demo only</span>
 </header>
 
 <div class="layout">
@@ -200,7 +222,7 @@
   <aside class="box">
     <div class="panel-head">
       <div class="row"><div class="ptabs" id="ptabs">
-        <button data-v="signals" class="on">Today’s signals</button><button data-v="channels">Channels <span id="chCount"></span></button>
+        <button data-v="signals" class="on">Today’s signals</button><button data-v="channels">Channels <span id="chCount"></span></button><button data-v="bot">Bot</button>
       </div></div>
       <div id="sigControls">
         <div class="chips" id="chips">
@@ -227,12 +249,31 @@
       <div class="msg" id="findMsg"></div>
       <div id="findRes"></div>
     </div>
-    <footer id="panelFoot">Today only, newest at the top · ↗ opens the message in Telegram · status is tracked, never traded</footer>
+    <div id="botView" hidden>
+      <button class="switch" id="botSwitch">…</button>
+      <div class="ch-intro" id="botConn"></div>
+      <div class="tiles">
+        <div class="tile"><b id="stTrades">0</b><span>Trades</span></div>
+        <div class="tile"><b id="stWins" class="pos">0</b><span>Wins</span></div>
+        <div class="tile"><b id="stLosses" class="neg">0</b><span>Losses</span></div>
+        <div class="tile"><b id="stRate">—</b><span>Win rate</span></div>
+        <div class="tile"><b id="stNet">—</b><span>Net profit</span></div>
+        <div class="tile"><b id="stTpSl">—</b><span>TP1 / SL hits</span></div>
+      </div>
+      <dl class="kvs" id="botAcct"></dl>
+      <h4>What the bot did</h4><div id="botActs"></div>
+      <h4>Closed trades</h4><div id="botDeals"></div>
+      <div class="ch-intro" style="margin-top:12px">The bot is the <b>SignalBoardTrader</b> Expert Advisor in MetaTrader 5.
+        It takes every brand-new signal with <b>maximum lots</b>, the signal’s <b>SL</b> and <b>TP1</b>, and runs on
+        <b>demo accounts only</b>. Copies of another channel’s signal are not traded twice. Setup: README.md → “MT5 bot”.</div>
+    </div>
+    <footer id="panelFoot">Today only, newest at the top · ↗ opens the message in Telegram · new signals go to the MT5 bot (demo only)</footer>
   </aside>
 </div>
 
 <script>
 const CHARTS = {{ charts|tojson }};
+let botData = null, botSnap = {};
 let market = 'NAS100', filter = 'ALL', chFilter = 'ALL', view = 'signals', chData = null, alertScope = 'all';
 try { alertScope = localStorage.getItem('nsb_alert_scope') || 'all'; chFilter = localStorage.getItem('nsb_ch_filter') || 'ALL'; } catch (e) {}
 let all = [], status = {}, prices = {}, seen = null, unread = 0, freshIds = new Set();
@@ -262,7 +303,7 @@ function loadChart(){
   s.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
   s.async = true;
   s.innerHTML = JSON.stringify({
-    autosize: true, symbol: CHARTS[market], interval: '1',
+    autosize: true, symbol: CHARTS[market] || market, interval: '1',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Etc/UTC',
     theme: 'dark', style: '1', locale: 'en', backgroundColor: '#111827',
     allow_symbol_change: true, hide_volume: true, save_image: false,
@@ -273,7 +314,6 @@ function loadChart(){
   setTimeout(() => { if (!box.querySelector('iframe')) $('chartFallback').style.display = 'flex'; }, 15000);
 }
 function setMarket(m){
-  if (!CHARTS[m]) return;
   const changed = m !== market; market = m;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   if (changed || !$('tv').firstChild) loadChart();
@@ -485,6 +525,17 @@ function inFilter(s){
   return s.channel.toLowerCase() === chFilter.toLowerCase();
 }
 
+function botLine(b){
+  if (!b) return '';
+  let t;
+  if (b.closed) t = `closed ${b.profit > 0 ? '<b class="pos">+' : '<b class="neg">'}${esc(b.profit.toFixed(2))}</b> (${esc(b.close_reason)})`;
+  else if (b.status === 'OPENED') t = `opened <b>${esc(b.lots)} lots</b> ${esc(b.symbol)} @ <b>${esc(b.price)}</b>`;
+  else if (b.status === 'PENDING') t = `placed a limit order: <b>${esc(b.lots)} lots</b> @ <b>${esc(b.price)}</b>`;
+  else if (b.status === 'SENT') t = 'sent — waiting for MT5…';
+  else t = `<b>${esc(b.status.toLowerCase())}</b> — ${esc(b.reason)}`;
+  return `<div class="botline">🤖 MT5 bot: ${t}</div>`;
+}
+
 function card(s, i){
   const guessed = s.symbol_guessed ? ' <small title="The message had no market name; guessed from the price">(guessed)</small>' : '';
   const done = s.trade && ['TP1 HIT', 'STOP LOSS HIT', 'UNCLEAR'].includes(s.trade.status);
@@ -495,7 +546,7 @@ function card(s, i){
       <span class="sig-time">${esc(when(s.posted_at))}</span>
       <a class="open" href="${esc(s.link)}" target="_blank" rel="noopener" title="Open in Telegram">↗</a>
     </div>
-    <div class="from">from <b title="@${esc(s.channel)}">${esc(s.channel_title || s.channel)}</b>${s.channel_scam ? '<span class="tag scam">TELEGRAM: SCAM</span>' : ''} ${rateBadge(s.rating)}</div>
+    <div class="from">${s.source === 'chart' ? `<span class="src" title="${esc(s.note || '')}">CHART PICTURE</span>` : ''}from <b title="@${esc(s.channel)}">${esc(s.channel_title || s.channel)}</b>${s.channel_scam ? '<span class="tag scam">TELEGRAM: SCAM</span>' : ''} ${rateBadge(s.rating)}</div>
     ${s.dup_of ? `<div class="dup">Same signal as @${esc(s.dup_of.channel)} posted ${s.dup_of.minutes < 1 ? 'less than a minute' : esc(s.dup_of.minutes) + ' min'} earlier (no alert)</div>` : ''}
     <dl class="rows">
       <dt>Entry</dt><dd>${esc(s.entry)}</dd>
@@ -504,6 +555,7 @@ function card(s, i){
     </dl>
     ${s.levels_ok ? '' : '<div class="check">⚠ These levels look unusual — check the original message.</div>'}
     ${tradeInfo(s)}
+    ${botLine(s.bot)}
   </div>`;
 }
 
@@ -604,14 +656,68 @@ $('findForm').onsubmit = async e => {
   });
 };
 
+/* ---------- MT5 bot ---------- */
+function renderBotPill(){
+  const b = botSnap || {};
+  let state = 'setup', title = 'MT5 bot: OFF', detail = 'Switched off on the Bot tab';
+  if (b.mode === 'off') { title = 'MT5 bot: not used'; detail = 'BOT_MODE=off'; }
+  else if (b.enabled && b.connected) { state = 'connected'; title = 'MT5 bot: ON'; detail = 'MT5 connected · ' + (b.stats ? b.stats.trades + ' trades' : ''); }
+  else if (b.enabled) { state = 'warning'; title = 'MT5 bot: waiting for MT5';
+    detail = b.last_seen_age == null ? 'Start MT5 and attach SignalBoardTrader (README)' : 'No answer from MT5 for ' + Math.round(b.last_seen_age / 60) + ' min'; }
+  $('botPill').className = 'tg ' + state; $('botPill').title = detail;
+  $('botTitle').textContent = title; $('botDetail').textContent = detail;
+}
+function money(v){ const n = Number(v); return isNaN(n) ? '—' : n.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+function when2(unix){ return unix ? new Date(unix * 1000).toLocaleString([], {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : ''; }
+function renderBot(){
+  const b = botData; if (!b) return;
+  $('botSwitch').className = 'switch ' + (b.enabled ? 'on' : 'off');
+  $('botSwitch').textContent = b.enabled ? '● Bot is ON — new signals go to MT5 (tap to switch off)' : '○ Bot is OFF — tap to send new signals to MT5';
+  const a = b.account || {};
+  $('botConn').innerHTML = b.connected
+    ? `MT5 connected (${esc(a.SERVER || '?')}, ${a.ACCOUNT_DEMO === '1' ? 'demo' : '<b class="neg">not demo — bot refuses to trade</b>'})` +
+      (a.ALGO_TRADING === '1' ? '' : ' · <b class="neg">Algo Trading is off in MT5 — press the “Algo Trading” button</b>') +
+      (a.LAST_ERROR ? '<br><span class="neg">' + esc(a.LAST_ERROR) + '</span>' : '')
+    : (b.last_seen_age == null ? 'MT5 has not connected yet. Open MetaTrader 5 and attach <b>SignalBoardTrader</b> to any chart (README).'
+                               : 'No answer from MT5 for ' + Math.round(b.last_seen_age / 60) + ' min — is MetaTrader 5 open with the bot on a chart?');
+  const s = b.stats || {};
+  $('stTrades').textContent = s.trades || 0; $('stWins').textContent = s.wins || 0; $('stLosses').textContent = s.losses || 0;
+  $('stRate').textContent = s.win_rate == null ? '—' : s.win_rate + '%';
+  $('stNet').textContent = s.trades ? money(s.net) : '—'; $('stNet').className = s.net > 0 ? 'pos' : s.net < 0 ? 'neg' : '';
+  $('stTpSl').textContent = s.trades ? (s.tp_hits || 0) + ' / ' + (s.sl_hits || 0) : '—';
+  $('botAcct').innerHTML = a.BALANCE ? `<dt>Balance</dt><dd>${esc(money(a.BALANCE))} ${esc(a.CURRENCY || '')}</dd>
+    <dt>Equity</dt><dd>${esc(money(a.EQUITY))}</dd><dt>Free margin</dt><dd>${esc(money(a.FREE_MARGIN))}</dd>
+    <dt>Open positions</dt><dd>${esc(a.OPEN_POSITIONS || 0)}</dd>` : '';
+  $('botActs').innerHTML = (b.execs || []).map(e => `<div class="act"><span class="t">${esc(when2(e.time))} · order ${esc(e.order_id)}</span><br>
+      <b>${esc(e.status)}</b> ${esc(e.side)} ${esc(e.symbol)}${e.lots && e.lots !== '0' ? ' · ' + esc(e.lots) + ' lots @ ' + esc(e.price) : ''}${e.reason ? '<br><span class="dim">' + esc(e.reason) + '</span>' : ''}</div>`).join('')
+    || '<p class="note">Nothing yet. New signals appear here as soon as MT5 handles them.</p>';
+  $('botDeals').innerHTML = (b.deals || []).map(d => `<div class="act"><span class="t">${esc(when2(d.close_time))}</span><br>
+      ${esc(d.side)} ${esc(d.symbol)} · ${esc(d.lots)} lots · ${esc(d.open_price)} → ${esc(d.close_price)}
+      · <b class="${d.profit > 0 ? 'pos' : 'neg'}">${d.profit > 0 ? '+' : ''}${esc(money(d.profit))}</b> (${esc(d.reason)})</div>`).join('')
+    || '<p class="note">No closed trades yet.</p>';
+}
+async function loadBot(){
+  try { botData = await (await fetch('/api/bot', {cache: 'no-store'})).json(); } catch (e) { return; }
+  renderBot();
+}
+$('botSwitch').onclick = async () => {
+  if (!botData) return;
+  const turnOn = !botData.enabled;
+  if (!turnOn && !confirm('Switch the MT5 bot off? New signals will not be traded until you switch it on again.')) return;
+  botData = await api('POST', '/api/bot', {enabled: turnOn}); renderBot();
+};
+
 function setView(v){
   view = v;
   document.querySelectorAll('#ptabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $('list').hidden = v !== 'signals'; $('sigControls').hidden = v !== 'signals'; $('chView').hidden = v !== 'channels';
+  $('list').hidden = v !== 'signals'; $('sigControls').hidden = v !== 'signals';
+  $('chView').hidden = v !== 'channels'; $('botView').hidden = v !== 'bot';
   $('panelFoot').textContent = v === 'signals'
-    ? 'Today only, newest at the top · ↗ opens the message in Telegram · status is tracked, never traded'
+    ? 'Today only, newest at the top · ↗ opens the message in Telegram · new signals go to the MT5 bot (demo only)'
+    : v === 'bot' ? 'Demo accounts only. Results come from MetaTrader 5’s own trade history.'
     : 'Results are measured by this app from live prices. Past results don’t guarantee future ones.';
   if (v === 'channels') { renderChannels(); loadChannels(); }
+  if (v === 'bot') loadBot();
 }
 document.querySelectorAll('#ptabs button').forEach(b => b.onclick = () => setView(b.dataset.v));
 $('chSel').onchange = e => { chFilter = e.target.value; try { localStorage.setItem('nsb_ch_filter', chFilter); } catch (x) {} renderStrip(); renderList(); };
@@ -622,13 +728,15 @@ async function refresh(){
     const d = await (await fetch('/api/signals', {cache:'no-store'})).json();
     status = d.status || {};
     prices = d.prices || {};
+    botSnap = d.bot || {};
     all = d.signals || [];
     const fresh = seen ? all.filter(s => !seen.has(s.id)) : [];
     freshIds = new Set(fresh.map(s => s.id));
     if (fresh.length) unread += fresh.length;
     seen = new Set(all.map(s => s.id));
     alertNew(all);
-    renderStatus(false); renderPrices(); renderStrip(); renderList();
+    renderStatus(false); renderPrices(); renderBotPill(); renderStrip(); renderList();
+    if (view === 'bot') loadBot();
     document.title = (unread && document.hidden ? '(' + unread + ') ' : '') + 'NAS100 Signal Board';
   } catch (e) {
     renderStatus(true);

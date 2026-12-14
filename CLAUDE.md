@@ -1,8 +1,13 @@
 # Notes for Claude (and other developers)
 
 ## Hard rules
-- The app is read-only: no automatic trading, no broker connections, no order placement, no sending
-  Telegram messages. Price data comes from a market-data feed (Finnhub), never from a broker account.
+- The board (Python) never places orders, never logs into a broker and never sends Telegram messages.
+  Price data comes from a market-data feed (Finnhub), never from a broker account.
+- Trading happens only in the MT5 Expert Advisor `mt5/SignalBoardTrader.mq5`, and only on DEMO accounts
+  (`IsDemo()` check in OnInit and every timer tick). Never remove or weaken that check, and never put
+  broker logins/passwords in code or config.
+- Only brand-new, complete signals (BUY/SELL + entry + SL + TP1, `levels_ok`) are offered to the EA, once
+  (`Bridge.offer`); history, edits and copies of the same trade are never sent.
 - Never commit or print secrets: `.env`, `*.session`, and the data files listed in `.gitignore`.
 - Trade tracking must never guess: if prices are missing, show UNKNOWN; if TP1 and SL could both have
   been hit and the order isn't known, show UNCLEAR.
@@ -14,6 +19,7 @@
   web service loses its files on every restart.
 
 ## Conventions
+- MQL5 changes: compile with MetaEditor (0 errors, 0 warnings) before committing; keep `EA_VER` in step.
 - Python 3.9 compatible (macOS Command Line Tools Python): no `match`, no `X | Y` type hints.
 - User-facing text is plain, simple English (the user is not a developer).
 - Signal keys are `"<channel>/<message id>"`.

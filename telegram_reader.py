@@ -7,6 +7,7 @@ Read-only: it never sends messages, never joins channels and never trades.
 import asyncio
 import getpass
 import re
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -142,10 +143,14 @@ class Reader:
     Also answers channel searches for the website (Telegram's own search).
     """
 
-    def __init__(self, cfg, book, on_message, status):
+    def __init__(self, cfg, book, on_message, status, on_picture=None, picture_wanted=None):
         self.cfg, self.book, self.on_message, self.status = cfg, book, on_message, status
+        self.on_picture = on_picture              # (channel, msg_id, image_bytes, context_text, posted_at, link)
+        self.picture_wanted = picture_wanted      # (context_text) -> bool: is this picture worth reading?
         self.client = None
         self.loop = None
+        self.pictures_done = set()
+        self.last_text = {}                       # channel -> (time, text) of its last text message
 
     # ---- search (called from the website) ----
     def search(self, query, timeout=30):
@@ -222,9 +227,23 @@ class Reader:
             last_followers = time.time()
 
             def handle(name, m, live=True):
-                if m is not None and (m.raw_text or "").strip():
-                    self.on_message(name, m.id, m.raw_text, m.date.isoformat(),
-                                    "https://t.me/%s/%d" % (name, m.id), live)
+                if m is None:
+                    return
+                text = (m.raw_text or "").strip()
+                link = "https://t.me/%s/%d" % (name, m.id)
+                is_signal = bool(text) and self.on_message(name, m.id, m.raw_text, m.date.isoformat(), link, live)
+                # Chart pictures: only new ones, only when the text around them talks about a trade.
+                if getattr(m, "photo", None) and (name, m.id) not in self.pictures_done:
+                    self.pictures_done.add((name, m.id))          # each picture is looked at once, ever
+                    before = self.last_text.get(name)
+                    context = text or (before[1] if before and (m.date - before[0]).total_seconds() < 600 else "")
+                    if (live and not is_signal and self.on_picture
+                            and (self.picture_wanted is None or self.picture_wanted(context))):
+                        if not text:
+                            self.last_text.pop(name, None)        # one text explains one picture, not every later one
+                        asyncio.ensure_future(self._read_picture(client, name, m, context, link))
+                if text and not getattr(m, "photo", None):
+                    self.last_text[name] = (m.date, text)
 
             unjoined = [n for n, e in entities.items() if e.left]
             # Channels you joined send updates instantly; the others are checked in turn.
@@ -289,6 +308,16 @@ class Reader:
         finally:
             self.client = None
             await client.disconnect()
+
+    async def _read_picture(self, client, name, m, context, link):
+        try:
+            data = await client.download_media(m, file=bytes)
+        except Exception as e:
+            print("  Picture from @%s could not be downloaded: %s" % (name, e))
+            return
+        # The picture reader takes a few seconds: run it outside Telegram's loop.
+        threading.Thread(target=self.on_picture, args=(name, m.id, data, context, m.date.isoformat(), link),
+                         daemon=True).start()
 
     def run_forever(self):
         from telethon import errors
