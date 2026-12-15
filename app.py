@@ -129,10 +129,44 @@ bridge = mt5_bridge.Bridge(Blob(BASE, "bot_orders.json"), Blob(BASE, "bot_state.
 bridge.market_names = lambda: list(dict.fromkeys(
     seen_markets.tabs() + [n for _, group in markets.CATALOG for n in group]))
 
+# Prices for trade tracking: Finnhub if a key is set, otherwise straight from MetaTrader 5 (no key needed).
+PRICES_FROM_MT5 = not FINNHUB_API_KEY and BOT_MODE != "off"
 tracker = price_tracker.Tracker(
     PRICE_SYMBOLS, TRADES_FILE,
     backfill=price_feed.finnhub_backfill(FINNHUB_API_KEY, PRICE_SYMBOLS) if FINNHUB_API_KEY else None,
-    on_outcome=results.set_outcome)
+    on_outcome=results.set_outcome, any_market=PRICES_FROM_MT5, source="mt5" if PRICES_FROM_MT5 else "finnhub")
+
+
+def _mt5_prices(rows):
+    """New prices from the MT5 bot: (market, price, lowest, highest since its last report)."""
+    now = time.time()
+    for market, price, low, high in rows:
+        ticks = [(now, price)] if low == high == price else [(now - 0.002, low), (now - 0.001, high), (now, price)]
+        tracker.on_market_ticks(market, ticks)
+
+
+def _watch_mt5_prices():
+    """Keeps the "Prices" box honest: live while MT5 sends prices, waiting when it stops."""
+    wait = "Prices come from MetaTrader 5. Start it with: bash start.command"
+    closed = "MetaTrader 5 is connected, but no market is moving right now."
+    was_connected = False
+    tracker.set_feed("connecting", "Waiting for MetaTrader 5", wait)
+    while True:
+        live = time.time() - bridge.prices_at < 30
+        connected = live or time.time() - bridge.state.get("seen_at", 0) < 20
+        if live:
+            want = ("connected", "Live", "Live prices from MetaTrader 5")
+        elif connected:
+            want = ("warning", "Markets closed", closed)
+        else:
+            want = ("warning" if was_connected or tracker.feed.get("state") == "warning" else "connecting",
+                    "Waiting for MetaTrader 5", wait)
+        if was_connected and not connected:
+            tracker.on_disconnected()          # open trades now have a gap until prices return
+        if (tracker.feed.get("state"), tracker.feed.get("title")) != want[:2]:
+            tracker.set_feed(*want)
+        was_connected = connected
+        time.sleep(3)
 
 
 
@@ -404,6 +438,11 @@ reader = None
 def start_prices():
     """Starts the live price feed used for trade tracking (read-only, no broker)."""
     store.track_today()
+    if PRICES_FROM_MT5:
+        bridge.on_prices = _mt5_prices
+        threading.Thread(target=_watch_mt5_prices, daemon=True).start()
+        print("  Prices: from MetaTrader 5 (live while the MT5 bot is connected).")
+        return
     if not FINNHUB_API_KEY:
         tracker.set_feed("off", "Not set up",
                          "Add FINNHUB_API_KEY in %s to track trades." % ("Render → Environment" if HOSTED else ".env (README.txt, Part 4)"))

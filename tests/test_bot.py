@@ -83,6 +83,22 @@ A.bridge.ingest("BALANCE=1\r\nSYMBOLS=US30:!US30:0;NAS100:USTEC:25130.5;XTIUSD:-
 check("view-only market is not tradable", [(x["market"], x["mt5"], x["view_only"]) for x in A.bridge.overview()["symbols"]][:2],
       [("US30", "", "US30"), ("NAS100", "USTEC", "")])
 
+# 4c. no price key needed: MT5's prices track the signals (ACTIVE -> TP1 HIT), for any market
+check("prices come from MT5", (A.PRICES_FROM_MT5, A.tracker.source), (True, "mt5"))
+A.bridge.on_prices = A._mt5_prices
+A.store.on_text("alpha_signals", 6, "GBPJPY BUY 207.80 SL 207.40 TP1 208.20", iso(0), "l", live=True)
+A.bridge.ingest("BALANCE=1\r\nPRICES=GBPJPY:207.85:207.82:207.86:1000;EURUSD:1.0742:1.0741:1.0743:1000;\r\n")
+A.tracker.set_feed("connected", "Live", "Live prices from MetaTrader 5")
+gj = lambda: next(s for s in A.store.snapshot()["signals"] if s["symbol"] == "GBPJPY" and s["side"] == "BUY")["trade"]
+check("signal tracked with MT5 prices", (gj()["status"], gj()["price"]), ("ACTIVE", 207.85))
+A.bridge.ingest("BALANCE=1\r\nPRICES=GBPJPY:207.85:207.82:207.86:1000;\r\n")       # same tick again = market not moving
+check("repeated tick is not a new price", len(A.tracker.mk["GBPJPY"]["ticks"]), 3)
+time.sleep(1.1)
+A.bridge.ingest("BALANCE=1\r\nPRICES=GBPJPY:208.10:207.90:208.25:2000;\r\n")       # the high touched TP1 between reports
+check("TP1 seen between two reports", gj()["status"], "TP1 HIT")
+check("price shown on the page", A.store.snapshot()["prices"]["markets"]["GBPJPY"]["price"], 208.1)
+check("feed says MT5", A.store.snapshot()["prices"]["feed"]["source"], "mt5")
+
 # 5. the EA's reports become stats (simulate what SignalBoardTrader writes)
 d = COMMON / "SignalBoard"
 (d / "executions.txt").write_text("EXEC|1|%d|XTIUSD|SELL|MARKET|42.5|70.44|71.2|69.3|123456|OPENED|Max lots, SL and TP1 set.\r\n" % time.time())

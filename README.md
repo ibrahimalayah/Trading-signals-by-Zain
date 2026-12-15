@@ -13,7 +13,8 @@ Expert Advisor, which refuses to run on real-money accounts.
 - **Signals from several Telegram channels** via Telethon (your own Telegram login), parsed to
   BUY/SELL, Entry, SL and TP1 — adverts, "TP1 hit" updates, crypto and FX pairs are skipped
 - **Today only**, newest first, with copies across channels detected
-- **Trade tracking** with live prices (Finnhub WebSocket): ACTIVE, TP1 HIT, STOP LOSS HIT,
+- **Trade tracking** with live prices (from MetaTrader 5 when the bot is connected — no key needed —
+  or a Finnhub WebSocket if `FINNHUB_API_KEY` is set): ACTIVE, TP1 HIT, STOP LOSS HIT,
   UNCLEAR (order of TP/SL unknown) or UNKNOWN (no reliable prices) — it never guesses
 - **Channel ranking** by measured results (average R and win rate over 30 days), not by followers
 - **Channel search** through Telegram's own search; channels Telegram flags as scam/fake can't be added

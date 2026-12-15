@@ -28,7 +28,7 @@ input string      SymbolMap        = "";            // Optional: NAS100=USTEC;US
 input long        MagicNumber      = 26012026;      // Marks this bot's trades
 
 #define FOLDER   "SignalBoard"
-#define EA_VER   "1.12"
+#define EA_VER   "1.13"
 
 CTrade trade;
 
@@ -48,6 +48,10 @@ string g_boardMap = "";                 // names chosen on the board's Bot tab: 
 string g_candText = "";
 bool   g_candDone = false;
 datetime g_lastMarkets = 0, g_initTime = 0;
+// Live prices for the board (it uses them to mark signals ACTIVE / TP1 HIT / STOP LOSS HIT).
+string px_canon[], px_sym[];
+double px_last[], px_low[], px_high[];
+long   px_time[];
 datetime g_lastReport = 0, g_lastDeals = 0;
 string g_dealsText = "";
 int    g_trades = 0, g_wins = 0, g_losses = 0;
@@ -378,6 +382,49 @@ string ResolveSymbol(string canon)
    return rs_sym[n];
 }
 
+// Remember which MT5 symbol gives a market's price ("" = none).
+void WatchPrice(string canon, string sym)
+{
+   int n = ArraySize(px_canon);
+   for(int i = 0; i < n; i++)
+      if(px_canon[i] == canon)
+      {
+         if(px_sym[i] != sym) { px_sym[i] = sym; px_last[i] = 0; px_low[i] = 0; px_high[i] = 0; px_time[i] = 0; }
+         return;
+      }
+   ArrayResize(px_canon, n + 1); ArrayResize(px_sym, n + 1); ArrayResize(px_last, n + 1);
+   ArrayResize(px_low, n + 1); ArrayResize(px_high, n + 1); ArrayResize(px_time, n + 1);
+   px_canon[n] = canon; px_sym[n] = sym; px_last[n] = 0; px_low[n] = 0; px_high[n] = 0; px_time[n] = 0;
+}
+
+// Once a second: the newest price of every watched market, and the lowest/highest since the last report.
+void SamplePrices()
+{
+   int n = ArraySize(px_canon);
+   MqlTick tk;
+   for(int i = 0; i < n; i++)
+   {
+      if(px_sym[i] == "" || !SymbolInfoTick(px_sym[i], tk) || tk.bid <= 0) continue;
+      px_last[i] = tk.bid; px_time[i] = tk.time_msc;
+      if(px_low[i] <= 0 || tk.bid < px_low[i]) px_low[i] = tk.bid;
+      if(tk.bid > px_high[i]) px_high[i] = tk.bid;
+   }
+}
+
+// "NAS100:25130.5:25128:25133.2:1765812345678;..." = market:price:lowest:highest:time of the last tick
+string PricesText()
+{
+   string out = "";
+   int n = ArraySize(px_canon);
+   for(int i = 0; i < n; i++)
+   {
+      if(px_last[i] <= 0) continue;
+      out += px_canon[i] + ":" + D(px_last[i]) + ":" + D(px_low[i]) + ":" + D(px_high[i]) + ":" + IntegerToString(px_time[i]) + ";";
+      px_low[i] = px_last[i]; px_high[i] = px_last[i];
+   }
+   return out;
+}
+
 // The board sends the markets its channels trade. Find each one here (this also adds it to
 // Market Watch, so prices are already flowing when a signal arrives) and report what was found.
 void CheckMarkets(string list)
@@ -392,12 +439,14 @@ void CheckMarkets(string list)
       string sym = ResolveSymbol(c);
       double bid = (sym == "") ? 0 : SymbolInfoDouble(sym, SYMBOL_BID);
       string shown = (sym == "") ? "-" : Clean(sym);
+      string quote = sym;                           // where this market's prices come from
       if(sym == "")
       {
          string vo = ViewOnlyName(c);              // "!US30" = it is here, but can't be traded on this account
-         if(vo != "") shown = "!" + Clean(vo);
+         if(vo != "") { shown = "!" + Clean(vo); quote = vo; SymbolSelect(vo, true); }
       }
       out += c + ":" + shown + ":" + D(bid) + ";";
+      WatchPrice(c, quote);
    }
    g_symbolsText = out;
    if(!g_candDone)                       // once: what else this MT5 has for markets without an exact name
@@ -678,6 +727,7 @@ string StatusText()
                      OpenPositions(), g_trades, g_wins, g_losses, D(g_net, 2));
    s += "LAST_ERROR=" + Clean(g_lastError) + "\r\n";
    s += "SYMBOLS=" + g_symbolsText + "\r\n";
+   s += "PRICES=" + PricesText() + "\r\n";
    return s;
 }
 
@@ -714,6 +764,8 @@ int OnInit()
    ArrayResize(rs_canon, 0); ArrayResize(rs_sym, 0); ArrayResize(rs_time, 0);
    g_marketsLine = ""; g_symbolsText = ""; g_boardMap = ""; g_candDone = false; g_initTime = TimeLocal();
    ArrayResize(g_rawSyms, 0);
+   ArrayResize(px_canon, 0); ArrayResize(px_sym, 0); ArrayResize(px_last, 0);
+   ArrayResize(px_low, 0); ArrayResize(px_high, 0); ArrayResize(px_time, 0);
    LoadExecs();
    BuildDeals();
    EventSetMillisecondTimer(1000);
@@ -739,6 +791,7 @@ void OnTimer()
       return;
    }
    ReadFeed();
+   SamplePrices();
    CheckPending();
    if(TimeLocal() - g_lastDeals >= 10) { BuildDeals(); g_lastDeals = TimeLocal(); }
    if(TimeLocal() - g_lastReport >= 3) { Report(); g_lastReport = TimeLocal(); }

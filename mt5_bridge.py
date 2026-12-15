@@ -80,6 +80,9 @@ class Bridge:
         self.state = self._load(blob_state, {"status": {}, "execs": {}, "deals": {}, "seen_at": 0, "where": ""})
         self.settings = self._load(blob_settings, {"enabled": True})
         self.market_names = None                 # set by the app: a function returning the board's markets
+        self.on_prices = None                    # set by the app: gets [(market, price, low, high)] from MT5
+        self._tick_seen = {}                     # market -> time of the last tick we passed on
+        self.prices_at = 0                       # when MT5 last sent a new price
 
     @staticmethod
     def _load(blob, default):
@@ -208,6 +211,7 @@ class Bridge:
             elif "=" in line:
                 k, v = line.split("=", 1)
                 status[k.strip()] = v.strip()
+        self._prices(status.pop("PRICES", ""))
         with self.lock:
             if cands:
                 self.state["candidates"] = cands
@@ -222,6 +226,30 @@ class Bridge:
             if deals:
                 self.state["deals"] = deals          # the EA always sends its full closed-trade list
             self._save(self.b_state, self.state)
+
+    def _prices(self, text):
+        """'NAS100:25130.5:25128:25133.2:1765812345678;' -> the app. Only ticks we have not seen yet:
+        when a market is closed MT5 keeps repeating its last price, and that is not a new price."""
+        rows = []
+        for part in (text or "").split(";"):
+            f = part.split(":")
+            if len(f) != 5 or not f[0].isalnum():
+                continue
+            try:
+                price, low, high, tick = float(f[1]), float(f[2]), float(f[3]), int(f[4])
+            except ValueError:
+                continue
+            if price <= 0 or self._tick_seen.get(f[0]) == tick:
+                continue
+            self._tick_seen[f[0]] = tick
+            rows.append((f[0], price, min(low, price) if low > 0 else price, max(high, price)))
+        if rows:
+            self.prices_at = time.time()
+            if self.on_prices:
+                try:
+                    self.on_prices(rows)
+                except Exception as e:
+                    print("  MT5 prices: %s" % e)
 
     def poll_files(self):
         """FILES mode: read what the EA wrote (the freshest MT5 folder wins)."""

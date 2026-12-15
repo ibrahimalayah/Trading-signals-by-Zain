@@ -35,7 +35,9 @@ def _num(s):
 
 
 class Tracker:
-    def __init__(self, symbols, state_file, backfill=None, on_outcome=None):
+    def __init__(self, symbols, state_file, backfill=None, on_outcome=None, any_market=False, source="finnhub"):
+        self.any_market = any_market                       # True: track every market that gets a price
+        self.source = source                               # "finnhub" or "mt5": where prices come from
         self.symbols = dict(symbols)                       # market -> feed symbol
         self.state_file = state_file
         self.backfill = backfill                           # (market, start, end) -> [(t, high, low)] or None
@@ -64,7 +66,7 @@ class Tracker:
             levels = (sig["symbol"], sig["side"], sig["entry"], sig["sl"], sig["tp1"])
             if old and tuple(old["levels"]) == levels:
                 return
-            if sig["symbol"] not in self.mk:
+            if not self._market(sig["symbol"]):
                 return
             t = {"id": tid, "market": sig["symbol"], "side": sig["side"], "levels": list(levels),
                  "sl": _num(sig["sl"]), "tp": _num(sig["tp1"]), "signal_ts": signal_ts,
@@ -98,13 +100,28 @@ class Tracker:
             self._save()
 
     # -------------------------------------------------------------- prices --
+    def _market(self, market):
+        """The market's price book. Markets are added as they come when any_market is on."""
+        if market not in self.mk:
+            if not self.any_market or not market:
+                return None
+            self.symbols.setdefault(market, market)
+            self.mk[market] = self._fresh_market()
+        return self.mk[market]
+
     def on_ticks(self, feed_symbol, ticks):
         """ticks: list of (timestamp_seconds, price) from the live feed."""
         market = next((m for m, s in self.symbols.items() if s == feed_symbol), None)
+        self.on_market_ticks(market, ticks)
+
+    def on_market_ticks(self, market, ticks):
+        """Same, by market name ("NAS100")."""
         if market is None or not ticks:
             return
         with self.lock:
-            m = self.mk[market]
+            m = self._market(market)
+            if m is None:
+                return
             for ts, p in sorted(ticks):
                 if m["cov_start"] is None:
                     # First price since (re)connecting: settle the gap of every open trade.
@@ -138,7 +155,7 @@ class Tracker:
     def set_feed(self, state, title, detail=""):
         with self.lock:
             since = self.feed.get("since") if self.feed.get("state") == state else time.time()
-            self.feed = {"state": state, "title": title, "detail": detail, "since": since}
+            self.feed = {"state": state, "title": title, "detail": detail, "since": since, "source": self.source}
 
     # ------------------------------------------------------------- logic --
     def _open(self, market):
@@ -219,7 +236,7 @@ class Tracker:
             t = self.trades.get(str(tid))
             if t is None:
                 return None
-            m = self.mk[t["market"]]
+            m = self._market(t["market"]) or self._fresh_market()
             live = m["cov_start"] is not None
             out = {"status": None, "reason": t["reason"], "result_ts": t["result_ts"],
                    "result_price": t["result_price"], "price": m["price"] if live else None,
@@ -237,9 +254,12 @@ class Tracker:
             elif t["gap_from"] is not None or not live:
                 why = {"off": "No price feed set up.", "error": "The price feed is not working."}.get(
                     self.feed["state"], "No live %s price right now." % t["market"])
+                if self.source == "mt5" and self.feed["state"] != "connected":
+                    why = "Prices come from MetaTrader 5, and it is not connected right now."
                 if self.feed["state"] == "connected" and time.time() - self.feed.get("since", 0) > 120:
-                    why = ("The price feed has sent no %s prices since %s (market closed, or this market "
-                           "is not in your Finnhub plan)." % (t["market"], _hm(self.feed["since"])))
+                    why = ("The price feed has sent no %s prices since %s (market closed, or %s)."
+                           % (t["market"], _hm(self.feed["since"]), "your MetaTrader 5 does not have this market"
+                              if self.source == "mt5" else "this market is not in your Finnhub plan"))
                 out.update(status="UNKNOWN", reason=why)
             else:
                 out["status"] = "ACTIVE"

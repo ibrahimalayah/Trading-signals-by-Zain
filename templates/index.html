@@ -470,8 +470,8 @@ function renderPrices(){
   let title = f.title || '…', detail = f.detail || '';
   const liveOnes = Object.keys(mk).filter(m => mk[m].state === 'live');
   if (f.state === 'connected') {
-    if (liveOnes.length) { title = 'Live'; detail = ['NAS100', 'XAUUSD', 'US30'].filter(m => mk[m]).map(m => m + ' ' + (mk[m].state === 'none' ? '—' : mk[m].price)).join(' · '); }
-    else { state = 'warning'; title = 'Waiting for prices'; detail = 'Connected, but no prices yet (market closed, or not in your plan).'; }
+    if (liveOnes.length) { title = f.source === 'mt5' ? 'Live from MT5' : 'Live'; detail = tabList.filter(m => mk[m] && mk[m].state !== 'none').slice(0, 4).map(m => m + ' ' + mk[m].price).join(' · ') || liveOnes.length + ' markets live'; }
+    else { state = 'warning'; title = 'Waiting for prices'; detail = f.source === 'mt5' ? 'MetaTrader 5 is connected, but no market is moving right now.' : 'Connected, but no prices yet (market closed, or not in your plan).'; }
   }
   $('pxPill').className = 'tg ' + state;
   $('pxPill').title = detail;

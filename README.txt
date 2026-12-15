@@ -121,6 +121,11 @@ Instant or every 15 seconds?
 
 PART 4 — LIVE PRICES FOR TRADE TRACKING (once, 2 minutes)
 ---------------------------------------------------------
+YOU CAN SKIP THIS PART if you use the MT5 bot (Part 5): the board then takes live prices
+straight from MetaTrader 5, for every market MetaTrader 5 shows, and the "Prices" box at the
+top says "Live from MT5". No key needed. Prices stop while MetaTrader 5 is closed.
+
+Without MetaTrader 5:
 The app follows each signal with live prices to show whether TP1 or the stop
 loss was hit. For this it needs a free price-data key from Finnhub.
 (Finnhub is a market-data company, not a broker. It cannot trade.)
