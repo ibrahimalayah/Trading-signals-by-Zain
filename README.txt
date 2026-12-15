@@ -174,9 +174,10 @@ does not have a market, that signal is skipped and the Bot tab says so.
 - If a market has another name in your MetaTrader 5, click it on the Bot tab and type the name.
 
 Starting the board (bash start.command) also opens MetaTrader 5 WITH the bot already attached,
-so you can skip the 4 steps above. Open MetaTrader 5 this way (not from the Dock): a bot attached
-by start.command is not remembered by MetaTrader 5 after you close it. If you did the 4 steps by
-hand once, it is remembered.
+so you can skip the 4 steps above. MetaTrader 5 does not remember a bot attached this way: if you
+close MetaTrader 5 and open it again from the Dock, the bot is gone. Just run "bash start.command"
+again (or "python3 mt5_launch.py --attach"): it closes MetaTrader 5 and reopens it with the bot.
+If you did the 4 steps by hand once, it is remembered.
 
 What the bot does with a signal
 - Price at or near the entry: buys/sells right away.

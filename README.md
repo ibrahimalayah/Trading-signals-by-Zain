@@ -100,9 +100,9 @@ Setup in MetaTrader 5 (once):
 3. Make sure the **Algo Trading** button in the toolbar is green. The board's “MT5 bot” box turns green.
 
 On the Mac, `bash start.command` does this for you: it opens MetaTrader 5 through `mt5_launch.py`, which
-starts MT5 with the bot already on a EURUSD chart. A chart opened this way is not saved by MT5, so open
-MT5 with `start.command` (or `python3 mt5_launch.py`) rather than from the Dock — or attach it once by
-hand as above to keep it in your profile.
+starts MT5 with the bot already on a EURUSD chart. A chart opened this way is not saved by MT5: if MT5
+was reopened from the Dock the bot is gone, and `start.command` (or `python3 mt5_launch.py --attach`)
+closes MT5 and reopens it with the bot. Attach it once by hand as above to keep it in your profile.
 
 To build from source: open `mt5/SignalBoardTrader.mq5` in MetaEditor (copy it to `MQL5/Experts/`), press
 **Compile** (F7).

@@ -34,9 +34,11 @@ fi
 
 [ -f .env ] || cp .env.example .env
 
-# Open MetaTrader 5 too, with the Signal Board bot attached to a chart, if it isn't open yet.
-if [ -d "/Applications/MetaTrader 5.app" ] && ! pgrep -x "terminal64.exe" >/dev/null 2>&1; then
-  python3 mt5_launch.py || open -g -a "MetaTrader 5"
+# Open MetaTrader 5 too, with the Signal Board bot attached to a chart.
+if [ -d "/Applications/MetaTrader 5.app" ]; then
+  # Opens MetaTrader 5 with the bot. If it is already open without the bot (opened from the Dock),
+  # it is closed and reopened with the bot.
+  python3 mt5_launch.py --attach || open -g -a "MetaTrader 5"
 fi
 
 # Keep the Mac running with the lid closed while the board runs (charger plugged in; no password).
