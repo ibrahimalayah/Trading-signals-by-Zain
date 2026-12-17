@@ -705,9 +705,22 @@ function renderBotPill(){
   if (b.mode === 'off') { title = 'MT5 bot: not used'; detail = 'BOT_MODE=off'; }
   else if (b.enabled && b.connected) { state = 'connected'; title = 'MT5 bot: ON'; detail = 'MT5 connected · ' + (b.stats ? b.stats.trades + ' trades' : ''); }
   else if (b.enabled) { state = 'warning'; title = 'MT5 bot: waiting for MT5';
-    detail = b.last_seen_age == null ? 'Start MT5 and attach SignalBoardTrader (README)' : 'No answer from MT5 for ' + Math.round(b.last_seen_age / 60) + ' min'; }
+    detail = b.can_start ? 'Click here to start the bot in MetaTrader 5'
+      : b.last_seen_age == null ? 'Start MT5 and attach SignalBoardTrader (README)' : 'No answer from MT5 for ' + Math.round(b.last_seen_age / 60) + ' min'; }
+  const startable = !!(b.can_start && b.enabled && !b.connected);
+  $('botPill').style.cursor = startable ? 'pointer' : '';
+  $('botPill').onclick = startable ? startBot : null;
   $('botPill').className = 'tg ' + state; $('botPill').title = detail;
   $('botTitle').textContent = title; $('botDetail').textContent = detail;
+}
+/* Opens MetaTrader 5 with the bot attached (the Mac does it; if MT5 is open it is reopened). */
+let botStarting = 0;
+async function startBot(){
+  if (Date.now() - botStarting < 90000) { alert('Already starting — give it a minute.'); return; }
+  if (!confirm('Start the bot in MetaTrader 5?\n\nIf MetaTrader 5 is open, it closes and opens again with the bot (about half a minute). Your other bots come back by themselves.')) return;
+  botStarting = Date.now();
+  const d = await api('POST', '/api/bot/start', {}).catch(() => null);
+  alert(d && d.ok ? 'Starting MetaTrader 5 with the bot. The "MT5 bot" box turns green in about a minute.' : 'Could not start it from here. In Terminal: bash start.command');
 }
 function money(v){ const n = Number(v); return isNaN(n) ? '—' : n.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 function when2(unix){ return unix ? new Date(unix * 1000).toLocaleString([], {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : ''; }
@@ -720,8 +733,10 @@ function renderBot(){
     ? `MT5 connected (${esc(a.SERVER || '?')}, ${a.ACCOUNT_DEMO === '1' ? 'demo' : '<b class="neg">not demo — bot refuses to trade</b>'})` +
       (a.ALGO_TRADING === '1' ? '' : ' · <b class="neg">Algo Trading is off in MT5 — press the “Algo Trading” button</b>') +
       (a.LAST_ERROR ? '<br><span class="neg">' + esc(a.LAST_ERROR) + '</span>' : '')
-    : (b.last_seen_age == null ? 'MT5 has not connected yet. Open MetaTrader 5 and attach <b>SignalBoardTrader</b> to any chart (README).'
+    : (b.can_start ? 'The bot is not running in MetaTrader 5 (it is closed, or was opened from the Dock without the bot).<br><button class="switch on" id="botStart" style="margin-top:8px">▶ Start the bot in MetaTrader 5</button>'
+       : b.last_seen_age == null ? 'MT5 has not connected yet. Open MetaTrader 5 and attach <b>SignalBoardTrader</b> to any chart (README).'
                                : 'No answer from MT5 for ' + Math.round(b.last_seen_age / 60) + ' min — is MetaTrader 5 open with the bot on a chart?');
+  if ($('botStart')) $('botStart').onclick = startBot;
   const s = b.stats || {};
   $('stTrades').textContent = s.trades || 0; $('stWins').textContent = s.wins || 0; $('stLosses').textContent = s.losses || 0;
   $('stRate').textContent = s.win_rate == null ? '—' : s.win_rate + '%';

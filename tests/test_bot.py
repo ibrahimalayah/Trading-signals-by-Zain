@@ -99,6 +99,13 @@ check("TP1 seen between two reports", gj()["status"], "TP1 HIT")
 check("price shown on the page", A.store.snapshot()["prices"]["markets"]["GBPJPY"]["price"], 208.1)
 check("feed says MT5", A.store.snapshot()["prices"]["feed"]["source"], "mt5")
 
+# 4d. the "Start the bot" button is only offered on a Mac with MetaTrader 5, and needs the page header
+check("start button: not offered here", (A.CAN_START_MT5, A.store.snapshot()["bot"]["can_start"]), (False, False))
+check("start: refused without MT5 on this computer", A.app.test_client().post("/api/bot/start", json={},
+      headers={"Host": "127.0.0.1:%d" % A.PORT, "X-Board": "1"}).status_code, 400)
+check("start: other websites can't press it", A.app.test_client().post("/api/bot/start", json={},
+      headers={"Host": "127.0.0.1:%d" % A.PORT}).status_code, 403)
+
 # 5. the EA's reports become stats (simulate what SignalBoardTrader writes)
 d = COMMON / "SignalBoard"
 (d / "executions.txt").write_text("EXEC|1|%d|XTIUSD|SELL|MARKET|42.5|70.44|71.2|69.3|123456|OPENED|Max lots, SL and TP1 set.\r\n" % time.time())

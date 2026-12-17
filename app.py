@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -330,6 +331,7 @@ class Store:
             out.append(item)
         b = bridge.overview()
         bot = {k: b[k] for k in ("mode", "enabled", "connected", "last_seen_age")}
+        bot["can_start"] = CAN_START_MT5
         bot["stats"] = b["stats"]
         bot["symbols"] = {x["market"]: x["mt5"] for x in b["symbols"]} if b["connected"] else {}
         return {"signals": out, "status": status, "prices": tracker.markets(), "bot": bot,
@@ -568,9 +570,37 @@ def api_remove_channel(name):
     return jsonify({"ok": ok, "message": message}), (200 if ok else 404)
 
 
+# The "Start the bot" button: only on the Mac that runs the board and has MetaTrader 5 installed.
+CAN_START_MT5 = (not HOSTED and BOT_MODE == "files" and sys.platform == "darwin"
+                 and os.path.isdir("/Applications/MetaTrader 5.app"))
+_mt5_started = {"at": 0}
+
+
+def _bot_overview():
+    out = bridge.overview()
+    out["can_start"] = CAN_START_MT5
+    return out
+
+
 @app.route("/api/bot", methods=["GET"])
 def api_bot():
-    return jsonify(bridge.overview())
+    return jsonify(_bot_overview())
+
+
+@app.route("/api/bot/start", methods=["POST"])
+def api_bot_start():
+    """Opens MetaTrader 5 with the bot attached (mt5_launch.py). If MT5 is open without the bot,
+    it is closed and reopened with it. Places no trades by itself."""
+    if not CAN_START_MT5:
+        return jsonify({"error": "This only works on the Mac that runs the board."}), 400
+    if time.time() - _mt5_started["at"] < 90:
+        return jsonify({"ok": True, "message": "Already starting — give it a minute."})
+    _mt5_started["at"] = time.time()
+    subprocess.Popen([sys.executable, str(BASE / "mt5_launch.py"), "--attach"], cwd=str(BASE),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     start_new_session=True)
+    print("%s  MetaTrader 5 started with the bot from the page" % time.strftime("%H:%M:%S"))
+    return jsonify({"ok": True, "message": "Opening MetaTrader 5 with the bot — about a minute."})
 
 
 @app.route("/api/bot", methods=["POST"])
@@ -585,7 +615,7 @@ def api_bot_switch():
         if not bridge.set_symbol(sym.get("market"), sym.get("mt5")):
             return jsonify({"error": "That name can't be used."}), 400
         print("%s  MT5 name for %s set to %r on the page" % (time.strftime("%H:%M:%S"), sym.get("market"), sym.get("mt5")))
-    return jsonify(bridge.overview())
+    return jsonify(_bot_overview())
 
 
 @app.route("/api/bot/feed")
