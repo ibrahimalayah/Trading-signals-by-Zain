@@ -7,6 +7,9 @@ and start MT5 with it. Nothing here logs in, changes the account or places trade
     python3 mt5_launch.py            # open MT5 with the bot attached (does nothing if MT5 is open)
     python3 mt5_launch.py --attach   # same, and if MT5 is open WITHOUT the bot (opened from the Dock),
                                      # close it and reopen it with the bot
+
+After a Mac restart MetaTrader 5 sometimes reopens itself a few seconds after starting and loses the
+bot. So --attach also checks again after a minute, and reattaches the bot if it is not running.
 """
 import os
 import re
@@ -78,7 +81,29 @@ def build_config():
         f.write(b"\xff\xfe" + text.encode("utf-16-le"))
 
 
+def launch():
+    build_config()
+    env = dict(os.environ, WINEPREFIX=PREFIX, WINEDEBUG="-all")
+    subprocess.Popen([WINE, "terminal64.exe", "/portable", "/config:C:\\SignalBoard\\start.ini"],
+                     cwd=MT5, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def ensure():
+    """Runs quietly in the background after a start: is the bot really running? If not, reattach it once."""
+    for _ in range(18):                      # give MetaTrader 5 up to 90 seconds to bring the bot up
+        time.sleep(5)
+        if bot_alive():
+            return 0
+    if running() and not close_mt5():
+        return 1
+    launch()
+    return 0
+
+
 def main():
+    if "--ensure" in sys.argv:
+        return ensure()
     if not os.path.isdir(APP):
         print("MetaTrader 5 is not installed in Applications.")
         return 1
@@ -98,11 +123,11 @@ def main():
         subprocess.call(["open", "-g", "-a", "MetaTrader 5"])       # plain start; attach the bot by hand
         print("Opened MetaTrader 5 (bot not found in MQL5/Experts, attach it by hand).")
         return 0
-    build_config()
-    env = dict(os.environ, WINEPREFIX=PREFIX, WINEDEBUG="-all")
-    subprocess.Popen([WINE, "terminal64.exe", "/portable", "/config:C:\\SignalBoard\\start.ini"],
-                     cwd=MT5, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
+    launch()
+    if "--attach" in sys.argv:           # check again in a minute (see the note at the top)
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--ensure"], cwd=os.path.dirname(os.path.abspath(__file__)),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
     print("Opening MetaTrader 5 with the Signal Board bot attached…")
     return 0
 
